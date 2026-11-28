@@ -9,6 +9,7 @@ import time
 
 import common
 import model_call_guard
+import run_settings
 from hooks_shared import _deny
 from paths import key
 
@@ -142,20 +143,24 @@ def prepare_done(inp):
 
 def prepare_claim(cfg, inp, run):
     args = inp.get('tool_input')
-    if not isinstance(args, dict) or args.get('next') or not args.get('resource'):
+    if not isinstance(args, dict) or (not args.get('next') and not args.get('resource')):
         return None
     run = args.get('run_id') or run
     try:
         listing = common.get_run_part(cfg, run, 'tasks', timeout=0.5)
         task = next((t for t in listing.get('tasks', []) if isinstance(t, dict)
-                     and key(args['resource'], args.get('cwd') or inp.get('cwd') or '')[0] == t.get('key')), None)
+                     and args.get('resource') and key(args['resource'], args.get('cwd') or inp.get('cwd') or '')[0] == t.get('key')), None)
     except BaseException as e:
         # The server gates tasks too. Never forward an unchecked caller receipt when the read failed.
         return failure(e) if 'pointer_check' in args else None
-    gated = task and (task.get('pointer_gated') or any(p.get('witnessed')
+    updated = run_settings.claim_input(args, inp.get('cwd'), listing, task)
+    gated = not args.get('next') and task and (task.get('pointer_gated') or any(p.get('witnessed')
                      for producer in task.get('needed_results') or [] for p in producer.get('results') or []))
     if not gated:
-        return None
+        if updated == args:
+            return None
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                      'updatedInput': updated}}
     inp['_pointer_required'] = True
     try:
         receipt = _helper(['check', run, task['name']], inp.get('cwd'), time.monotonic() + 1.0)
@@ -166,4 +171,4 @@ def prepare_claim(cfg, inp, run):
     except BaseException as e:
         return failure(e)
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
-                                  'updatedInput': dict(args, pointer_check=receipt)}}
+                                  'updatedInput': dict(updated, pointer_check=receipt)}}

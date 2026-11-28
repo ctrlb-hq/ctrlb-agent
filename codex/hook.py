@@ -17,7 +17,7 @@ SessionEnd."""
 import json, os, signal, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))
-import common, launch, model_call_guard, pointer_hooks, relay_hooks, rows_codex, spawn  # noqa: E402
+import common, launch, model_call_guard, pointer_hooks, relay_hooks, rows_codex, run_settings, spawn  # noqa: E402
 from hooks_shared import CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text, decide, starters, _deny  # noqa: E402
 
 SYNC_S, ASYNC_S = 5, 90
@@ -219,7 +219,8 @@ def main():
                     block = relay_hooks.session_start_block(cfg, run, agent, inp.get('source') or '')
                 except Exception as e:
                     common.log(f"codex session-start record: {type(e).__name__}: {str(e)[:200]}")
-        out = start_context(cfg, 'SessionStart', text + ('\n\n' + block if block else ''))
+        settings = run_settings.session_context(cfg, run, agent)
+        out = start_context(cfg, 'SessionStart', text + ('\n\n' + settings if settings else '') + ('\n\n' + block if block else ''))
     elif mode == 'subagent-start':
         upload(cfg, [inp.get('transcript_path')], SYNC_S - 1, event, sid)
         if common.relay_off(cfg):

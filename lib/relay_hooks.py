@@ -31,6 +31,7 @@ if __name__ == '__main__':
 
 import common  # noqa: E402
 import redact  # noqa: E402
+import run_settings  # noqa: E402
 from paths import edit_paths as normalise_edit_paths, is_path, key as resource_key  # noqa: E402
 
 REGISTER_S = 2.5        # A: the task and contract writes together (the hook's alarm is REGISTER_S + 0.5)
@@ -457,6 +458,8 @@ def read_record(cfg, run, agent, budget=RECORD_S):
         except Exception:
             pass
     parts['cache_ts'] = old.get('ts')
+    if isinstance(parts.get('tasks'), dict):
+        run_settings.remember(run, parts['tasks'])
     return parts, stale
 
 

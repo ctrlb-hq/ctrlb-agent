@@ -16,7 +16,7 @@ for _lib in (os.path.join(_HERE, '..', 'lib'), os.path.join(_HERE, '..', '..', '
 import model_call_guard  # noqa: E402
 if __name__ == '__main__' and sys.argv[1:2] == ['pre-bash'] and model_call_guard.off_before_load():
     sys.exit(0)         # pre-bash runs before every Bash call: with guardModelCalls off, stop before loading the rest
-import common, launch, pointer_hooks, relay_hooks, rows_claude, spawn  # noqa: E402
+import common, launch, pointer_hooks, relay_hooks, rows_claude, run_settings, spawn  # noqa: E402
 from hooks_shared import (CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text, decide, starters, record_tokens, _tool_answer, _tool_error,  # noqa: E402
                           bash_result, evidence_hint, is_test_command, record_test, record_bash, record_edit, record_note,
                           mark_relay, handoff_text, witness, _deny)
@@ -271,7 +271,8 @@ def main():
                     block = relay_hooks.session_start_block(cfg, run, agent, inp.get('source') or '')
                 except Exception as e:
                     common.log(f"session-start record: {type(e).__name__}: {str(e)[:200]}")
-        out = start_context(cfg, 'SessionStart', text + ('\n\n' + block if block else ''))
+        settings = run_settings.session_context(cfg, run, agent)
+        out = start_context(cfg, 'SessionStart', text + ('\n\n' + settings if settings else '') + ('\n\n' + block if block else ''))
     elif mode == 'subagent-start':
         upload(cfg, dict(inp, agent_transcript_path=None), SYNC_S - 1)
         if common.relay_off(cfg):

@@ -54,6 +54,8 @@ Every call goes to the CtrlB URL under the agent's key (`Authorization: Bearer`)
 
 ### Result pointers and approvals
 
+At session start, the hooks read `run.settings` from `GET .../tasks`. When `branch_rule` is set, the session context names the rule and `base_branch`. A run without a branch rule adds no instruction. Before a first claim, including `claim(next=true)` and reopening a finished task, `results_in_git: true` makes the hook read `git rev-parse HEAD` in the claim's working directory and add `claim_commit`. Missing git, an unborn HEAD, a timeout or a directory outside git adds nothing. This lookup changes no files or branches. Renewals and takeovers retain the round's saved commit in Relay.
+
 PreToolUse on `done` reads `tool_input.results`. For each `file` or `git_commit`, the hook runs `ctrlb pointer make <kind> <place>` in the tool's working directory. It replaces any caller check value with the helper's value and sets `witnessed: true`, preserving `what` and the other tool arguments. Other result kinds get `witnessed: false`. Claude Code also checks the evidence against its Bash record as before. Codex witnesses result pointers; it has no post-tool evidence record.
 
 Before a named `claim`, the hook reads `GET .../tasks`. A task with `pointer_gated: true` needs `ctrlb pointer check <run> <task>`. Its receipt becomes `tool_input.pointer_check`, including on takeover or reopen. The hook checks the receipt's workspace, run, task, round and pointer set against that read. A helper that is missing, old, fails, times out or returns an invalid answer refuses the call and asks the user to install or update `ctrlb`. The helper comes from `CTRLB_BIN`, `<CTRLB_HOME>/bin/ctrlb`, or `PATH`. It needs the CLI's `config.json` for a pointer check.
