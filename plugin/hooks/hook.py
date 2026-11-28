@@ -26,9 +26,7 @@ SYNC_S, ASYNC_S = 5, 90
 # SessionEnd hooks share a 1.5 s budget (a plugin hook's own timeout does not raise it): the open handoff goes first and
 # gives up after HANDOFF_S, so the transcript flush still gets the rest.
 HANDOFF_S = 0.8
-DONE_TOOLS = ('mcp__ctrlb__done', 'mcp__plugin_ctrlb-agent_ctrlb__done')
-# The CtrlB server's tool names: a server added by hand (mcp__ctrlb__<tool>) or the plugin's (mcp__plugin_ctrlb-agent_ctrlb__<tool>).
-CTRLB_TOOL_PREFIXES = ('mcp__ctrlb__', 'mcp__plugin_ctrlb-agent_ctrlb__')
+DONE_TOOLS = tuple(p + 'done' for p in common.CTRLB_TOOL_PREFIXES)
 AGENT_TOOLS = ('Agent', 'Task')         # the sub-agent tool (Task is its earlier name)
 AGENT_ALARM_S = relay_hooks.REGISTER_S + 0.5
 
@@ -219,7 +217,7 @@ def post_tool(cfg, inp):
 
 def _ctrlb_tool(tool):
     """The CtrlB tool's short name (claim, done, ...) for a CtrlB MCP tool name; '' for any other tool."""
-    for prefix in CTRLB_TOOL_PREFIXES:
+    for prefix in common.CTRLB_TOOL_PREFIXES:
         if tool.startswith(prefix) and '__' not in tool[len(prefix):]:
             return tool[len(prefix):]
     return ''

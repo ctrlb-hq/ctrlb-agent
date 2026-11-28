@@ -1,5 +1,4 @@
 """Agent rules carried by a Relay run."""
-import re
 import subprocess
 
 import common
@@ -43,7 +42,7 @@ def claim_input(args, cwd, listing, task):
         result = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=args.get('cwd') or cwd or None,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=0.5)
         commit = result.stdout.strip()
-        if result.returncode == 0 and re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', commit):
+        if result.returncode == 0 and common.COMMIT_ID_RE.fullmatch(commit):
             return dict(args, claim_commit=commit)
     except (OSError, subprocess.SubprocessError):
         pass

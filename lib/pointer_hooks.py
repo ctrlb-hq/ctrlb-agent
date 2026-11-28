@@ -13,14 +13,21 @@ import run_settings
 from hooks_shared import _deny
 from paths import key
 
-PREFIXES = ('mcp__ctrlb__', 'mcp__plugin_ctrlb-agent_ctrlb__')
-LOCAL_KINDS = ('file', 'git_commit')
+FILE_HASH_RE = re.compile(r'[0-9a-f]{64}')
 HELPER_S = 1.5
+
+
+class PointerCheckError(Exception):
+    """A failed check of a gated claim that must refuse the tool call."""
 
 
 def tool_name(inp):
     tool = inp.get('tool_name') or ''
-    return next((tool[len(p):] for p in PREFIXES if tool.startswith(p)), '')
+    return next((tool[len(p):] for p in common.CTRLB_TOOL_PREFIXES if tool.startswith(p)), '')
+
+
+def needs_helper(kind):
+    return kind in ('file', 'git_commit')
 
 
 def approval(inp):
@@ -42,7 +49,7 @@ def _approves(command, depth=0):
         return False
     try:
         # Share the shell tokenizer: it preserves quoted literals and substitutions separately.
-        tokens = model_call_guard._lex(model_call_guard._drop_heredocs(command).replace('\\\n', ''))
+        tokens = model_call_guard.lex(model_call_guard.drop_heredocs(command).replace('\\\n', ''))
     except ValueError:
         return False
     words = [t[1] for t in tokens]
@@ -111,8 +118,8 @@ def failure(error):
 def on_error(inp, error):
     args = inp.get('tool_input')
     local = (tool_name(inp) == 'done' and isinstance(args, dict)
-             and any(isinstance(p, dict) and p.get('kind') in LOCAL_KINDS for p in args.get('results') or []))
-    return failure(error) if local or inp.get('_pointer_required') else None
+             and any(isinstance(p, dict) and needs_helper(p.get('kind')) for p in args.get('results') or []))
+    return failure(error) if local or isinstance(error, PointerCheckError) else None
 
 
 def prepare_done(inp):
@@ -124,11 +131,11 @@ def prepare_done(inp):
     try:
         for pointer in args['results']:
             pointer = dict(pointer)
-            if pointer.get('kind') in LOCAL_KINDS:
+            if needs_helper(pointer.get('kind')):
                 made = _helper(['make', pointer['kind'], pointer['place']], inp.get('cwd'), deadline)
+                pattern = FILE_HASH_RE if pointer['kind'] == 'file' else common.COMMIT_ID_RE
                 if (made.get('kind') != pointer['kind'] or made.get('place') != pointer['place']
-                        or not re.fullmatch('[0-9a-f]{64}' if pointer['kind'] == 'file' else '(?:[0-9a-f]{40}|[0-9a-f]{64})',
-                                            str(made.get('check_value') or ''))
+                        or not pattern.fullmatch(str(made.get('check_value') or ''))
                         or made.get('witnessed') is not True):
                     raise ValueError('helper returned an invalid pointer')
                 pointer.update(check_value=made['check_value'], witnessed=True)
@@ -161,14 +168,13 @@ def prepare_claim(cfg, inp, run):
             return None
         return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
                                       'updatedInput': updated}}
-    inp['_pointer_required'] = True
     try:
         receipt = _helper(['check', run, task['name']], inp.get('cwd'), time.monotonic() + 1.0)
         expected = dict(workspace=listing.get('workspace'), run_id=run, task=task['name'],
                         round=task.get('round'), needed_results=task.get('needed_results') or [])
         if not expected['workspace'] or not expected['round'] or receipt != expected:
             raise ValueError('helper returned a receipt for another task, round or pointer set')
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                      'updatedInput': dict(updated, pointer_check=receipt)}}
     except BaseException as e:
-        return failure(e)
-    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
-                                  'updatedInput': dict(updated, pointer_check=receipt)}}
+        raise PointerCheckError(str(e)) from e
