@@ -595,13 +595,14 @@ class RunState(TokenState):
 class CostLedgers:
     """Claude Code's cost ledgers seen on this machine, shared by every transcript's uploads: a JSON object in
     <CTRLB_HOME>/state/cost-ledgers.json, {ledger: {total, ts, models, planned, seen}} (see rows_claude). Held
-    exclusively (fcntl) while it is read and changed, as FileState is, so concurrent hooks never lose an update. It
-    keeps at most MAX_LEDGERS ledgers without planned amounts: past that, a write drops those whose last record is
-    oldest, never one it changed. Ledgers with planned amounts are kept until those are used or dropped. source names
-    the transcript a handle works for. When the file cannot be used, change answers None: an upload then counts the
-    record as for a ledger not seen before, and backfill.py's seed fails. A file that is not such an object, or that
-    holds a value this version cannot use, is moved aside (to cost-ledgers.json.unreadable) and the next change starts
-    a new one; a file that cannot be read or written is left as it was. Either way a line goes to the hook log."""
+    exclusively (fcntl) while it is read and changed, as FileState is, so concurrent hooks never lose an update. Each
+    write trims it to MAX_LEDGERS ledgers without planned amounts, dropping those whose last record is oldest but never
+    one it changed, so a write that changes more leaves more until the next. Ledgers with planned amounts are kept
+    until those are used or dropped. source names the transcript a handle works for. When the file cannot be used,
+    change answers None: an upload then counts the record as for a ledger not seen before, and backfill.py's seed
+    fails. A file that is not such an object, or that holds a value this version cannot use, is moved aside (to
+    cost-ledgers.json.unreadable) and the next change starts a new one; a file that cannot be read or written is left
+    as it was. Either way a line goes to the hook log."""
     MAX_LEDGERS = 1000
 
     def __init__(self, path, deadline):

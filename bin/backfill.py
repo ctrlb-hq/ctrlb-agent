@@ -1,6 +1,7 @@
 """Upload past Claude Code sessions (and their subagents) from ~/.claude/projects, or past Codex sessions from
 $CODEX_HOME/sessions (default ~/.codex/sessions), to CtrlB.
-Usage: backfill.py [--codex] [--titles | --cost-ledger] [--project TEXT] [--count] [--yes]
+Usage: backfill.py [--codex] [--titles] [--project TEXT] [--count] [--yes]
+       backfill.py --cost-ledger [--project TEXT] [--count]
   --codex         Codex rollouts instead of Claude Code transcripts
   --titles        only the session titles of transcripts already uploaded: the title rows (custom-title and
                   ai-title lines) of their uploaded lines that CtrlB has not accepted yet (uploaded before title rows
@@ -10,9 +11,10 @@ Usage: backfill.py [--codex] [--titles | --cost-ledger] [--project TEXT] [--coun
                   stay as they are
   --cost-ledger   only put the cost records CtrlB already has, of the Claude Code transcripts, into this machine's
                   cost ledgers, in time order (sends nothing), so a session that continues one uploaded by plugin
-                  0.3.0 or earlier is charged only its own spend. Run it once after upgrading. With --count, it
-                  only counts them. A Claude Code upload does the same first, also for the records it is about to
-                  upload, and uploads anyway (saying so) when the ledger file cannot be used
+                  0.3.0 or earlier is charged only its own spend. Run it after upgrading, and again after an upgrade
+                  that follows a downgrade. With --count, it only counts them. A Claude Code upload does the same
+                  first, also for the records it is about to upload, and when the ledger file cannot be used it
+                  uploads anyway, says so and exits with 1
   --project TEXT  only project folders whose name contains TEXT (e.g. the repo name); with --codex, only sessions
                   whose working directory contains TEXT
   --count         print what would be uploaded and stop
@@ -88,7 +90,7 @@ def main():
     ap.add_argument('--yes', action='store_true')
     a = ap.parse_args()
     if a.cost_ledger and (a.codex or a.titles):
-        ap.error('--cost-ledger is for Claude Code transcripts and goes alone')
+        ap.error('--cost-ledger cannot be combined with --codex or --titles')
     cfg = common.config()
     if cfg['off']:
         sys.exit('ctrlb-agent is not configured: run bin/configure.py first')

@@ -5817,6 +5817,38 @@ def test_cost_ledgers(seeker):
     check("cost: in time order, a record above both the ledger's last and its own file's previous one pays only what "
           "is above the higher", got == [10.0, 20.0, 5.0], json.dumps(got))
 
+    # A restart in its own file: a total below both the ledger's last and the file's own previous record, in time order,
+    # counts whole. One that arrives late, above the ledger's last total but below its own previous record, pays what
+    # is above the ledger's last.
+    home = clean(os.path.join(WORK, 'home-cost-own-restart'))
+    pa, pb, pc = (os.path.join(base, 'own-restart', n + '.jsonl') for n in (
+        'aaaa1111-0000-4000-8000-00000000000a', 'bbbb2222-0000-4000-8000-00000000000b', 'cccc3333-0000-4000-8000-00000000000c'))
+    os.makedirs(os.path.dirname(pa), exist_ok=True)
+    with open(pa, 'w') as fh:
+        fh.writelines([line('user', 'start', '2026-03-14T08:00:00Z'), cost_line(50.0, LEDGER_START + 96)])
+    with open(pb, 'w') as fh:
+        fh.writelines([line('user', 'restart', '2026-03-14T10:00:00Z'), cost_line(10.0, LEDGER_START + 96)])
+    with open(pc, 'w') as fh:
+        fh.writelines([line('user', 'start', '2026-03-15T08:00:00Z'), cost_line(50.0, LEDGER_START + 97)])
+    with mock.patch.object(common, 'HOME', home):
+        seeker.reset()
+        rows_claude.upload_file(cfg, pc, time.time() + 10)
+        with open(pc, 'a') as fh:
+            fh.writelines([line('user', 'restarted', '2026-03-15T09:00:00Z'), cost_line(30.0, LEDGER_START + 97)])
+        rows_claude.upload_file(cfg, pc, time.time() + 10)
+        in_time = [r['cost_usd'] for r in cost_rows(seeker)]
+        seeker.reset()
+        rows_claude.upload_file(cfg, pa, time.time() + 10)
+        rows_claude.upload_file(cfg, pb, time.time() + 10)          # the ledger's last is now 10, later than a's 50
+        with open(pa, 'a') as fh:                                   # before b's record in time: it arrives late
+            fh.writelines([line('user', 'restarted', '2026-03-14T09:00:00Z'), cost_line(30.0, LEDGER_START + 96)])
+        rows_claude.upload_file(cfg, pa, time.time() + 10)
+        late = [r['cost_usd'] for r in cost_rows(seeker)]
+    check("cost: in time order, a total below both the ledger's last and its own file's previous record is a restart "
+          "in its own file and counts whole", in_time == [50.0, 30.0], json.dumps(in_time))
+    check("cost: a late record above the ledger's last total but below its own file's previous record (a restart in "
+          "its own file) pays what is above the ledger's last", late == [50.0, 10.0, 20.0], json.dumps(late))
+
     # Out of order: the later session uploads first. Nothing is counted twice or below zero.
     home = clean(os.path.join(WORK, 'home-cost-order'))
     pa, pb = cost_files(os.path.join(base, 'order'))
@@ -6025,6 +6057,36 @@ def test_cost_ledger_file(seeker):
           'late; then they are dropped', late == [30.0, 0.0, 0.0] and sorted(waiting or {}) == ['1', '2', '3'] and kept == {},
           json.dumps([late, waiting, kept]))
 
+    # A cost line read just before a batch boundary is not in the batch CtrlB accepted there: that checkpoint keeps its
+    # amounts, so the retry after a later failed call sends them.
+    home = clean(os.path.join(WORK, 'home-cost-batch-retry'))
+    pa, pb = cost_files(os.path.join(base, 'batch-retry'))
+    calls = []
+
+    def second_fails(rows):
+        calls.append(rows)
+        return (500, {'error': 'boom'}) if len(calls) == 2 else (202, {'accepted': len(rows)})
+
+    try:
+        with mock.patch.object(common, 'HOME', home), mock.patch.object(rows_claude, 'BATCH_ROWS', 1):
+            rows_claude.upload_file(cfg, pa, time.time() + 10)
+            seeker.state['records_answer'] = second_fails          # b's user line is accepted, its first cost line fails
+            try:
+                rows_claude.upload_file(cfg, pb, time.time() + 10)
+            except common.SeekerError:
+                pass
+            seeker.state.pop('records_answer')
+            waiting = file_state(pb)
+            seeker.reset()
+            rows_claude.upload_file(cfg, pb, time.time() + 10)
+            got = [r['cost_usd'] for r in cost_rows(seeker)]
+    finally:
+        seeker.state.pop('records_answer', None)
+    check('cost: a cost line read just before a batch boundary keeps its amounts through that checkpoint, so the retry '
+          'after a later failed call sends them', len(calls) == 2 and waiting.get('line') == 1
+          and sorted(waiting.get('cost_kept') or {}) == ['1', '2'] and got == [30.0, 0.0, 0.0],
+          json.dumps([len(calls), waiting.get('line'), waiting.get('cost_kept'), got]))
+
     # Once CtrlB has a record's row, a re-read sends 0: the session's cost is the sum over its rows.
     home = clean(os.path.join(WORK, 'home-cost-reread'))
     pa, _ = cost_files(os.path.join(base, 'reread'))
@@ -6104,8 +6166,27 @@ def test_cost_ledger_file(seeker):
         seeker.reset()
         rows_claude.upload_file(cfg, pb, time.time() + 10)
         got = [r['cost_usd'] for r in cost_rows(seeker)]
+        books = json.loads(read(os.path.join(home, 'state', 'cost-ledgers.json')))
     check('cost: past the cap on ledgers, a ledger with planned amounts is kept until they are uploaded',
-          got == [30.0, 0.0, 0.0], json.dumps(got))
+          got == [30.0, 0.0, 0.0] and sorted(books) == sorted([f'{common.host()}:{LEDGER_START}', f'{common.host()}:{LEDGER_START + 50}']),
+          json.dumps([got, sorted(books)]))
+
+    # The same when the other ledger's record uploads first: that write, past the cap, keeps the ledger whose planned
+    # amounts wait for b.
+    home = clean(os.path.join(WORK, 'home-cost-cap-other'))
+    pa, pb = cost_files(os.path.join(base, 'cap-other'))
+    other = os.path.join(base, 'cap-other', os.path.basename(newer))
+    with open(newer, 'r') as src, open(other, 'w') as dst:
+        dst.write(src.read())
+    with mock.patch.object(common, 'HOME', home), mock.patch.object(common.CostLedgers, 'MAX_LEDGERS', 1):
+        rows_claude.seed_ledgers(cfg, [pa, pb, other], time.time() + 10)
+        rows_claude.upload_file(cfg, other, time.time() + 10)
+        books = json.loads(read(os.path.join(home, 'state', 'cost-ledgers.json')))
+        seeker.reset()
+        rows_claude.upload_file(cfg, pb, time.time() + 10)
+        got = [r['cost_usd'] for r in cost_rows(seeker)]
+    check('cost: past the cap, a write of another ledger keeps a ledger whose planned amounts are not uploaded yet',
+          got == [30.0, 0.0, 0.0] and f'{common.host()}:{LEDGER_START}' in books, json.dumps([got, sorted(books)]))
 
     def two_sessions(folder, key, first, second):
         """Session x1 at $10 and x2, which continues it, at $15, of ledger key, on the days given."""
@@ -6247,6 +6328,26 @@ def test_cost_ledger_file(seeker):
         rows_claude.upload_file(cfg, path, time.time() + 10)
         got = [r['cost_usd'] for r in cost_rows(seeker)]
     check("cost: a backfill counts a transcript's cost lines in line order", got == [10.0, 2.0, 3.0], json.dumps(got))
+
+    # A backfill counts a session resumed below the ledger's last total from its own earlier record, as a hook does.
+    home = clean(os.path.join(WORK, 'home-cost-seed-resume'))
+    pa, pb = (os.path.join(base, 'seed-resume', n + '.jsonl') for n in ('aaaa1111-0000-4000-8000-00000000000a', 'bbbb2222-0000-4000-8000-00000000000b'))
+    os.makedirs(os.path.dirname(pa), exist_ok=True)
+    with open(pa, 'w') as fh:
+        fh.writelines([line('user', 'start', '2026-03-16T08:00:00Z'), cost_line(10.0, LEDGER_START + 98),
+                       line('user', 'resumed', '2026-03-16T10:00:00Z'), cost_line(20.0, LEDGER_START + 98)])
+    with open(pb, 'w') as fh:
+        fh.writelines([line('user', 'fork', '2026-03-16T09:00:00Z'), cost_line(30.0, LEDGER_START + 98)])
+    with mock.patch.object(common, 'HOME', home):
+        rows_claude.seed_ledgers(cfg, [pa, pb], time.time() + 10)
+        seeker.reset()
+        rows_claude.upload_file(cfg, pa, time.time() + 10)
+        rows_claude.upload_file(cfg, pb, time.time() + 10)
+        by = {}
+        for r in cost_rows(seeker):
+            by.setdefault(r['session_id'][:4], []).append(r['cost_usd'])
+    check("cost: a backfill counts a session resumed below the ledger's last total from its own earlier record",
+          by == {'aaaa': [10.0, 10.0], 'bbbb': [20.0]}, json.dumps(by))
 
     # A ledger file with a value this version cannot use is set aside; the upload goes on and a new file is started.
     home = clean(os.path.join(WORK, 'home-cost-shape'))

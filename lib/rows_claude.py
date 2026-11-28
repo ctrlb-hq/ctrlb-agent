@@ -27,22 +27,27 @@ time tL, the file's own previous record of the ledger P):
   t >= tL, T < L, T < P               T: a restart, counted whole
   t < tL (it arrived after a later    T > L: T - max(L, P), or T - L when T < P (a restart in its own file); T <= L:
   record of the ledger)               0. L moves only up, so a late record never counts again what a later one did
-Above the ledger's last total a record pays only the increase over it, so the records above it add up to the highest
-total the ledger reached: nothing is counted twice, whether two transcripts of a ledger share one running total or
-each keeps its own. The price, when each keeps its own and they take turns (a session resumed after a fork of it went
-on): a record that passes the other transcript's total pays only what is above it, so spend can be counted too little.
-The rules for T < L in time order assume that a ledger's total goes down only on a restart or a resume, and the late
-rule keeps a record of a transcript resumed below L from paying again what its own earlier record held. Claude Code
-writes a cost-state line when it saves a session, with that session's own total, so a line written later into a
-transcript that was idle repeats its total. Each model's costUSD and token counts follow the same base, each kind at
-least 0 (so their sum can be below the usd); when that base's per-model totals are not known (a record without
-modelUsage, or one plugin 0.3.0 or earlier counted whose line is not found), models is {}. A record without a
-startTime (a stream-json "result", or an older cost-state) is counted from its own file's previous record, whatever
-that record's ledger. A cost-state row's body keeps the record and adds the amounts: "ctrlb_cost": {"ledger":
-"<host>:<startTime>", "usd": <cost_usd>, "models": {<model>: {costUSD, inputTokens, outputTokens,
-cacheReadInputTokens, cacheCreationInputTokens}}} (each the increase over the same base); a "result" row's body is its
-text. input_tokens and output_tokens stay 0.0 on these rows: a session's tokens are on its assistant rows, and adding
-the ledger's here would count them twice.
+Above the ledger's last total a record pays only the increase over it, so while L does not go down the records above it
+add up to the highest total the ledger reached and count nothing twice, whether two transcripts of a ledger share one
+running total or each keeps its own. The price, when each keeps its own and they take turns (a session resumed after a
+fork of it went on): a record that passes the other transcript's total pays only what is above it, so spend can be
+counted too little. The rules for T < L in time order assume that a ledger's total goes down only on a restart or a
+resume, and the late rule keeps a record of a transcript resumed below L from paying again what its own earlier record
+held. One total is kept per ledger, so a fork can pay again what the session it continues spent when that session is not
+the one whose record set L: a fork's first record below L counts whole, as a restart (a second fork of one session after
+the first went on, or a fork after a late record raised L), and a fork of a session above L pays T - L (a fork after
+another session of the ledger was resumed below it). So does a fork of a ledger dropped past the cap (a ledger not seen
+before), and one counted after plugin 0.3.0 or earlier uploaded its parent's records, which leaves L behind until
+backfill.py --cost-ledger runs again. Claude Code writes a cost-state line when it saves a session, with that session's
+own total, so a line written later into a transcript that was idle repeats its total. Each model's costUSD and token
+counts follow the same base, each kind at least 0 (so the models' costUSD can add up to more than the usd); when that
+base's per-model totals are not known (a record without modelUsage, or one plugin 0.3.0 or earlier counted whose line is
+not found), models is {}. A record without a startTime (a stream-json "result", or an older cost-state) is counted from
+its own file's previous record, whatever that record's ledger. A cost-state row's body keeps the record and adds the
+amounts: "ctrlb_cost": {"ledger": "<host>:<startTime>", "usd": <cost_usd>, "models": {<model>: {costUSD, inputTokens,
+outputTokens, cacheReadInputTokens, cacheCreationInputTokens}}} (each the increase over the same base); a "result" row's
+body is its text. input_tokens and output_tokens stay 0.0 on these rows: a session's tokens are on its assistant rows,
+and adding the ledger's here would count them twice.
 
 How the amounts are kept. Each record's amounts are worked out once, the first time its line is read with a ledger
 file that can be used. Until CtrlB accepts the record's row (the transcript's upload offset passes its line), the
@@ -52,11 +57,14 @@ line counted; a transcript's lines are counted in line order). Read again (the t
 line), it counts 0: the session's cost is the sum over its rows, and CtrlB already has the row. A ledger's total, time
 and per-model totals change only when a line is counted for the first time, so each line is counted into its ledger
 once. Amounts backfill.py works out for the lines it is about to upload (planned) stay in the ledger until those lines
-upload, or PLAN_KEEP_S after the last backfill that planned them; a line uploaded after its plan was dropped counts 0,
-as a line counted before. The ledger file holds at most common.CostLedgers.MAX_LEDGERS ledgers without planned
-amounts, plus those with them. A hook killed between writing the ledger file and its upload state leaves a line
-counted without its amounts, and that line then counts 0. Without a ledger file that can be read and written, a record
-is counted as for a ledger not seen before: from its own file's previous record of the same ledger.
+upload, or for at least PLAN_KEEP_S after the last backfill that planned them: the first write of the ledger file after
+that drops them, and a line uploaded after its plan was dropped counts 0, as a line counted before. Each write of the
+ledger file trims it to common.CostLedgers.MAX_LEDGERS ledgers without planned amounts, plus those with them, but keeps
+every ledger it changed, so the one write of a backfill can leave more until the next write. An upload stopped between
+writing the ledger file and its upload state (a hook killed at that moment, Ctrl-C in backfill.py, or a failed write
+of the upload state) leaves a line counted, or its plan dropped, without its amounts kept: the retry sends 0 for it.
+Without a ledger file that can be read and written, a record is counted as for a ledger not seen before: from its own
+file's previous record of the same ledger.
 
 Session title: Claude Code writes the title the user sets as {"type": "custom-title", "customTitle": ...} lines and
 the one it generates as {"type": "ai-title", "aiTitle": ...} lines, with no timestamp and repeated many times. A
@@ -74,7 +82,7 @@ from redact import redact
 
 SUMMARY_PREFIX = 'This session is being continued from a previous conversation'
 COST_KINDS = ('costUSD', 'inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens')
-PLAN_KEEP_S = 30 * 24 * 3600  # how long a ledger keeps amounts backfill.py planned, after the last backfill that did
+PLAN_KEEP_S = 30 * 24 * 3600  # how long a ledger keeps amounts backfill.py planned at least, after the last backfill
 TITLE_TYPES = {'custom-title': 'customTitle', 'ai-title': 'aiTitle'}     # line type -> the key holding the title
 SKIP_TYPES = {'mode', 'permission-mode', 'bridge-session', 'agent-name', 'queue-operation',
               'file-history-snapshot', 'file-history-delta', 'last-prompt', 'atis-latch', 'tools-used', 'attachment'}
@@ -216,7 +224,8 @@ def _apply(books, key, source, seq, total, models, ts, own_total, own_models, pl
     """One cost record, line seq of transcript source, against books, the ledger file's object
     {ledger: {total, ts, models, planned, seen}}: ((usd, per-model increases), changed). The module text has the rules.
       planned   {"<source>:<seq>": [total, usd, models, planned at (epoch s)]}: amounts backfill.py worked out for a
-                line it is about to upload, kept until the line is uploaded or PLAN_KEEP_S have passed
+                line it is about to upload, kept until the line is uploaded or, once PLAN_KEEP_S have passed, the
+                next write (_prune)
       seen      {source: the highest seq counted}: a line at or below it counts 0, unless it is planned
     plan None is an upload: a planned line (with the same total) gets its planned amounts, which leave the ledger (the
     upload state keeps them until CtrlB accepts the line). For backfill.py, True plans a line not uploaded yet (a line
@@ -777,14 +786,24 @@ def _uploaded_lines(path):
 
 def _cost_events(cfg, path, host, plan):
     """seed_ledgers' events for one transcript: (time, path, seq, ledger, total, models, own, source, plan) per
-    complete cost-state line. A line's time is its stand-in time, raised to the file's previous line's when lower,
-    so the file's lines stay in line order. With plan false, lines not uploaded yet are left out."""
+    complete cost-state line, as _cost_row passes them to an upload's ledger lookup. A line's time is its stand-in
+    time, raised to the file's previous line's when lower, so the file's lines stay in line order. With plan false,
+    lines not uploaded yet are left out."""
     with open(path, 'rb') as fh:
         if not any(b'cost-state' in raw for raw in fh):
             return []
         fh.seek(0)
-        ids, st, events, last = ids_for_file(cfg, path), common.FileState.fresh(), [], 0
+        st, events, last = common.FileState.fresh(), [], 0
         source, uploaded = common.CostLedgers.source_of(path), _uploaded_lines(path)
+
+        def record(key, seq, total, models, ts, own_total, own_models):
+            nonlocal last
+            if plan or seq < uploaded:
+                last = max(last, ts)
+                events.append((last, path, seq, key, total, models, (own_total, own_models), source, seq >= uploaded))
+            # None: the line's rows take the fallback, which the seed throws away
+
+        ids = dict(ids_for_file(cfg, path), cost=record)
         for seq, raw in enumerate(fh):
             if not raw.endswith(b'\n'):
                 break                      # a line still being written: its upload waits for it too
@@ -792,31 +811,24 @@ def _cost_events(cfg, path, host, plan):
                 rec = json.loads(raw)
             except ValueError:
                 continue
-            if not isinstance(rec, dict):
-                continue
-            start = _start(rec)
-            own = _own(st, start)
-            for r in rows_from(rec, seq, st, ids, cfg, host):
-                if r['block_type'] == 'result' and start is not None and (plan or seq < uploaded):
-                    last = max(last, r['_timestamp'])
-                    events.append((last, path, seq, f'{host}:{start}', _num(rec.get('totalCostUSD')),
-                                   model_totals(rec.get('modelUsage')), own, source, seq >= uploaded))
-            if len(st['mids']) > 400:
-                del st['mids'][:-200]
+            if isinstance(rec, dict):
+                rows_from(rec, seq, st, ids, cfg, host)
+                if len(st['mids']) > 400:
+                    del st['mids'][:-200]
     return events
 
 
 def seed_ledgers(cfg, paths, deadline, plan=True, write=True):
     """Put the complete cost-state lines of paths into the cost ledgers in time order across the files, as hooks
     see them when sessions run one after another: lines already uploaded become the ledgers' history. With plan, the
-    amounts of lines not uploaded yet are planned too and kept until they are uploaded (PLAN_KEEP_S at most), so
-    uploading them next, in any order, gives each session only its own spend; without it those lines are left out, to
-    be counted when they upload. Sends nothing and changes no file's upload state; a line counted before keeps its
-    amounts. One change of the ledger file, so hooks wait for it only once; none without write. backfill.py runs it
-    with plan before a Claude Code upload, and without it for --cost-ledger. Returns (records, ledgers, unread), unread
-    being [(path, error text)] for the transcripts that could not be read, which are left out. Raises OSError when
-    the ledger file cannot be read or written, TimeoutError when another upload holds it past the deadline (at least a
-    minute after the transcripts are read)."""
+    amounts of lines not uploaded yet are planned too and kept until they are uploaded (or for at least PLAN_KEEP_S:
+    the next write after that drops them), so uploading them next, in any order, gives each session only its own
+    spend; without it those lines are left out, to be counted when they upload. Sends nothing and changes no file's
+    upload state; a line counted before keeps its amounts. One change of the ledger file, so hooks wait for it only
+    once; none without write. backfill.py runs it with plan before a Claude Code upload, and without it for
+    --cost-ledger. Returns (records, ledgers, unread), unread being [(path, error text)] for the transcripts that could
+    not be read, which are left out. Raises OSError when the ledger file cannot be read or written, TimeoutError when
+    another upload holds it past the deadline (at least a minute after the transcripts are read)."""
     host, events, unread = common.host(), [], []
     for path in paths:
         if not os.path.isfile(path):
