@@ -153,6 +153,8 @@ The `to` label does not make a note private or affect claims. An agent id not ye
 
 An exclusive claim on a resource, a file path or a task name.
 
+A task that needs a witnessed result is pointer-gated. The hooks run `ctrlb pointer check <run> <task>` before a named claim and add its receipt as `pointer_check` (workspace, run_id, task, round, needed_results). This applies to takeover and reopen too. Without a matching receipt, CtrlB refuses with `pointer_check_needed` before granting any hold. A client without hooks must run the helper and pass the receipt itself. `next` skips gated tasks and lists them in `pointer_checks_needed`; claim one explicitly after checking its results.
+
 | Argument | |
 |---|---|
 | `resource` | Required, unless `next` is `true`. A file path, for example `src/app.py`, or a task name. |
@@ -277,6 +279,7 @@ Finish a task you hold, when its test passes, and say what you checked. Run the 
 |---|---|
 | `resource` | Required. The task name as you claimed it. A file path is never done: release it (`a file path is never done: release it`). |
 | `evidence` | `{command, exit_code, summary}`: the test or check command you ran, its exit code, and one line of its output (at most 300 characters). Free text is kept as the summary. |
+| `results` | Optional list of result pointers `{what, kind, place, check_value, witnessed}`; at most 16 and 4 KB together. Kinds: `file`, `git_commit`, `outside_document`, `small_fact`, `none`. For files and commits, give the place: the hooks call `ctrlb pointer make <kind> <place>`, fill the check value and mark the result witnessed. Unreadable places or helper failures refuse the call. Other kinds carry the agent's value and are unwitnessed. |
 | `next` | `true`: finish this task and claim the next free registered task in the same write. The answer carries the claim of the next task as `next` (the whole `claim(next=true)` answer, with `next_task`), written in the same lake write as the DONE; `next` is absent when the done did not finish the task. |
 | `witnessed` | Set by the Claude Code plugin, not by you: `true` when the plugin saw this session run the evidence's command with that exit code. Stored with the evidence. |
 | `cwd` | The working directory the claim was made with, if any. |

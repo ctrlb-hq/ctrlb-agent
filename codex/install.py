@@ -4,7 +4,8 @@
                         (bearer_token_env_var), never written into the file; X-CtrlB-Run and X-CtrlB-Agent are sent
                         from CTRLB_RUN and CTRLB_AGENT when they are set (env_http_headers)
   [[hooks.<Event>]]     SessionStart, SubagentStart, PreCompact, SessionEnd, Stop, SubagentStop and PreToolUse
-                        (matcher apply_patch; and matcher Bash when guardModelCalls is on), each calling codex/hook.py
+                        (apply_patch, done, claim and Bash approval checks; also Bash model checks when
+                        guardModelCalls is on), each calling codex/hook.py
                         from this repo
   [otel]                only with --otel: Codex's own OTLP log export, straight to the lake's OTLP endpoint
 
@@ -35,8 +36,8 @@ HOOKS = [('SessionStart', 'session-start', 10, None, False),
          ('Stop', 'upload', 120, None, True),
          ('SubagentStop', 'upload', 120, None, True),
          ('PreToolUse', 'pre-tool', 5, 'apply_patch', False)]
-# guardModelCalls: written only when the setting is on, so Codex runs no hook on every shell command for users who
-# have not turned the guard on. Turning it on later means running this installer again (and /hooks once).
+# guardModelCalls adds the model check only when the setting is on. Approval checks always run.
+# Turning the model check on later means running this installer again (and /hooks once).
 GUARD_HOOK = ('PreToolUse', 'pre-bash', 5, 'Bash', False)
 EVENT_KEYS = {'hooks.' + h[0] for h in HOOKS}
 HEADER_RE = re.compile(r'^\s*\[(\[?)\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$')
@@ -79,6 +80,10 @@ def block(mcp_url, otel_endpoint='', otel_headers=None, guard=False):
         if run_async:
             lines.append('async = true')
         lines.append('')
+    for mode, matcher in (('pre-tool', 'mcp__ctrlb__done|mcp__ctrlb__claim'), ('pre-approve', 'Bash')):
+        lines += ['[[hooks.PreToolUse]]', f'matcher = {q(matcher)}',
+                  'hooks = [{ type = "command", command = ' + q(f'python3 -I {sh_dq(HOOK)} {mode}')
+                  + ', timeout = 5 }]', '']
     if otel_endpoint:
         lines += ['[otel]', 'log_user_prompt = true', 'log_agent_responses = true', '',
                   '[otel.exporter.otlp-http]', f'endpoint = {q(otel_endpoint)}', 'protocol = "json"']

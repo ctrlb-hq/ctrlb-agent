@@ -1,6 +1,6 @@
 """Every ctrlb-agent hook for Claude Code. Usage: hook.py <session-start|subagent-start|flush|upload|session-end|pre-tool|
-pre-agent|pre-bash|post-tool|post-tool-failure>, with the hook's JSON on stdin. A hook never fails or blocks a session: every error goes to
-~/.ctrlb/hooks.log and the hook exits 0. pre-tool fails open (no output) on any error and gives up after two seconds;
+pre-agent|pre-bash|pre-approve|post-tool|post-tool-failure>, with the hook's JSON on stdin. Errors go to
+~/.ctrlb/hooks.log and the hook exits 0. pre-tool gives up after two seconds; edit errors fail open, pointer errors deny;
 pre-agent (a sub-agent spawn registers a task) never prints anything and gives up after three. pre-bash (guardModelCalls)
 reads only the command text, calls nothing and fails open. session-start also finds the agent that started this session
 from its shell, if any, and leaves this session's marks for the agents it starts (lib/spawn.py). A session started for
@@ -16,7 +16,7 @@ for _lib in (os.path.join(_HERE, '..', 'lib'), os.path.join(_HERE, '..', '..', '
 import model_call_guard  # noqa: E402
 if __name__ == '__main__' and sys.argv[1:2] == ['pre-bash'] and model_call_guard.off_before_load():
     sys.exit(0)         # pre-bash runs before every Bash call: with guardModelCalls off, stop before loading the rest
-import common, launch, relay_hooks, rows_claude, spawn  # noqa: E402
+import common, launch, pointer_hooks, relay_hooks, rows_claude, spawn  # noqa: E402
 from hooks_shared import (CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text, decide, starters, record_tokens, _tool_answer, _tool_error,  # noqa: E402
                           bash_result, evidence_hint, is_test_command, record_test, record_bash, record_edit, record_note,
                           mark_relay, handoff_text, witness, _deny)
@@ -92,7 +92,16 @@ def pre_tool(cfg, inp):
         return None
     if (inp.get('tool_name') or '') in DONE_TOOLS:
         run, agent, sid = _who(cfg, inp)
-        return witness(common.SessionRecord(run, agent).get(sid), inp.get('tool_input'))
+        prepared = pointer_hooks.prepare_done(inp)
+        if prepared and prepared['hookSpecificOutput'].get('permissionDecision') == 'deny':
+            return prepared
+        args = prepared['hookSpecificOutput']['updatedInput'] if prepared else inp.get('tool_input')
+        witnessed = witness(common.SessionRecord(run, agent).get(sid), args)
+        if prepared and witnessed and witnessed['hookSpecificOutput'].get('updatedInput'):
+            witnessed['hookSpecificOutput']['updatedInput']['results'] = args['results']
+        return witnessed or prepared
+    if pointer_hooks.tool_name(inp) == 'claim':
+        return pointer_hooks.prepare_claim(cfg, inp, _who(cfg, inp)[0])
     if cfg['enforce'] == 'off':
         return None
     paths = rows_claude.edit_paths(inp.get('tool_name'), inp.get('tool_input'))
@@ -291,12 +300,14 @@ def main():
             out = post_tool(cfg, inp)
         except Exception as e:
             common.log(f"post-tool: {type(e).__name__}: {str(e)[:200]}")
+    elif mode == 'pre-approve':
+        out = pointer_hooks.approval(inp)
     elif mode == 'pre-tool':
         try:
             out = pre_tool(cfg, inp)
-        except BaseException as e:      # fail open: the edit goes ahead
-            common.log(f"pre-tool fail open: {type(e).__name__}: {str(e)[:200]}")
-            out = None
+        except BaseException as e:      # edit errors allow; local pointer errors deny
+            out = pointer_hooks.on_error(inp, e)
+            common.log(f"pre-tool {'pointer refusal' if out else 'fail open'}: {type(e).__name__}: {str(e)[:200]}")
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
     elif mode == 'pre-bash':

@@ -1,0 +1,169 @@
+"""Local result witnesses shared by the Claude Code and Codex hooks."""
+import json
+import os
+import re
+import signal
+import shlex
+import subprocess
+import time
+
+import common
+import model_call_guard
+from hooks_shared import _deny
+from paths import key
+
+PREFIXES = ('mcp__ctrlb__', 'mcp__plugin_ctrlb-agent_ctrlb__')
+LOCAL_KINDS = ('file', 'git_commit')
+HELPER_S = 1.5
+
+
+def tool_name(inp):
+    tool = inp.get('tool_name') or ''
+    return next((tool[len(p):] for p in PREFIXES if tool.startswith(p)), '')
+
+
+def approval(inp):
+    """Refuse the approval CLI in a shell tool, including wrappers and shell -c."""
+    args = inp.get('tool_input')
+    command = args.get('command') if isinstance(args, dict) else args
+    if not isinstance(command, (str, list)):
+        return None
+    if isinstance(command, list):
+        command = shlex.join(command)
+    if _approves(command):
+        return _deny('CtrlB Relay: approval must come from a person. Review the plan or workflow '
+                     'and run ctrlb plan approve or ctrlb workflow approve in your own terminal.')
+    return None
+
+
+def _approves(command, depth=0):
+    if depth > 8:
+        return False
+    try:
+        # Share the shell tokenizer: it preserves quoted literals and substitutions separately.
+        tokens = model_call_guard._lex(model_call_guard._drop_heredocs(command).replace('\\\n', ''))
+    except ValueError:
+        return False
+    words = [t[1] for t in tokens]
+    if any(_approves(inner, depth + 1) for t in tokens for inner in t[2]):
+        return True
+    start = True
+    skip = 0
+    for i, (kind, word, _) in enumerate(tokens):
+        if skip:
+            skip -= 1
+            continue
+        if kind == 'sep':
+            start = True
+            continue
+        if not start:
+            continue
+        prog = os.path.basename(word)
+        if prog == 'ctrlb':
+            if words[i + 1:i + 2] in (['plan'], ['workflow']) and words[i + 2:i + 3] == ['approve']:
+                return True
+        elif prog in ('sh', 'bash', 'zsh', 'dash'):
+            for k in range(i + 1, len(words) - 1):
+                if words[k].startswith('-') and 'c' in words[k][1:]:
+                    if _approves(words[k + 1], depth + 1):
+                        return True
+                    break
+        # Prefixes keep the next word in command position; their arguments are skipped until the program.
+        elif model_call_guard.ASSIGN_RE.match(word) or word in model_call_guard.RESERVED:
+            continue
+        elif prog in ('env', 'timeout', 'gtimeout', 'command', 'exec', 'nohup', 'time', 'setsid'):
+            continue
+        elif word in ('-u', '--unset', '-C', '--chdir', '-k', '--kill-after', '-s', '--signal'):
+            skip = 1
+            continue
+        elif word.startswith('-') or prog[:1].isdigit():
+            continue
+        start = False
+    return False
+
+
+def _helper(args, cwd, deadline):
+    binary = common.ctrlb_binary()
+    if not binary:
+        raise ValueError('helper is absent')
+    process = subprocess.Popen([binary, 'pointer'] + args, cwd=cwd or None, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=max(0.01, deadline - time.monotonic()))
+    except BaseException:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise
+    if process.returncode:
+        raise ValueError(stderr.strip()[:300] or 'helper failed')
+    result = json.loads(stdout)
+    if not isinstance(result, dict):
+        raise ValueError('helper returned no object')
+    return result
+
+
+def failure(error):
+    return _deny('CtrlB Relay: pointer check failed; call was not sent. Install or update ctrlb, '
+                 'repair any unreadable result and retry. ' + str(error)[:300])
+
+
+def on_error(inp, error):
+    args = inp.get('tool_input')
+    local = (tool_name(inp) == 'done' and isinstance(args, dict)
+             and any(isinstance(p, dict) and p.get('kind') in LOCAL_KINDS for p in args.get('results') or []))
+    return failure(error) if local or inp.get('_pointer_required') else None
+
+
+def prepare_done(inp):
+    args = inp.get('tool_input')
+    if not isinstance(args, dict) or not args.get('results'):
+        return None
+    deadline = time.monotonic() + HELPER_S
+    results = []
+    try:
+        for pointer in args['results']:
+            pointer = dict(pointer)
+            if pointer.get('kind') in LOCAL_KINDS:
+                made = _helper(['make', pointer['kind'], pointer['place']], inp.get('cwd'), deadline)
+                if (made.get('kind') != pointer['kind'] or made.get('place') != pointer['place']
+                        or not re.fullmatch('[0-9a-f]{64}' if pointer['kind'] == 'file' else '(?:[0-9a-f]{40}|[0-9a-f]{64})',
+                                            str(made.get('check_value') or ''))
+                        or made.get('witnessed') is not True):
+                    raise ValueError('helper returned an invalid pointer')
+                pointer.update(check_value=made['check_value'], witnessed=True)
+            else:
+                pointer['witnessed'] = False
+            results.append(pointer)
+    except BaseException as e:
+        return failure(e)
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                  'updatedInput': dict(args, results=results)}}
+
+
+def prepare_claim(cfg, inp, run):
+    args = inp.get('tool_input')
+    if not isinstance(args, dict) or args.get('next') or not args.get('resource'):
+        return None
+    run = args.get('run_id') or run
+    try:
+        listing = common.get_run_part(cfg, run, 'tasks', timeout=0.5)
+        task = next((t for t in listing.get('tasks', []) if isinstance(t, dict)
+                     and key(args['resource'], args.get('cwd') or inp.get('cwd') or '')[0] == t.get('key')), None)
+    except BaseException as e:
+        # The server gates tasks too. Never forward an unchecked caller receipt when the read failed.
+        return failure(e) if 'pointer_check' in args else None
+    gated = task and (task.get('pointer_gated') or any(p.get('witnessed')
+                     for producer in task.get('needed_results') or [] for p in producer.get('results') or []))
+    if not gated:
+        return None
+    inp['_pointer_required'] = True
+    try:
+        receipt = _helper(['check', run, task['name']], inp.get('cwd'), time.monotonic() + 1.0)
+        expected = dict(workspace=listing.get('workspace'), run_id=run, task=task['name'],
+                        round=task.get('round'), needed_results=task.get('needed_results') or [])
+        if not expected['workspace'] or not expected['round'] or receipt != expected:
+            raise ValueError('helper returned a receipt for another task, round or pointer set')
+    except BaseException as e:
+        return failure(e)
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                  'updatedInput': dict(args, pointer_check=receipt)}}

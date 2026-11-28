@@ -1,11 +1,11 @@
-"""Every ctrlb-agent hook for Codex. Usage: hook.py <session-start|subagent-start|flush|upload|session-end|pre-tool|pre-bash>, with the
+"""Every ctrlb-agent hook for Codex. Usage: hook.py <session-start|subagent-start|flush|upload|session-end|pre-tool|pre-bash|pre-approve>, with the
 hook's JSON on stdin (Codex 0.166: session_id, transcript_path, cwd, hook_event_name; agent_id and
 agent_transcript_path on subagent events and on tool calls inside a subagent; tool_name and tool_input on PreToolUse).
 codex/install.py writes the [[hooks.*]] tables that call it. Output shapes are Claude Code's, which Codex accepts:
 hookSpecificOutput.additionalContext, and on PreToolUse permissionDecision "deny" with a permissionDecisionReason.
 
-A hook never fails or blocks a session: every error goes to ~/.ctrlb/hooks.log and the hook exits 0. pre-tool fails
-open (no output) on any error and gives up after two seconds.
+Every error goes to ~/.ctrlb/hooks.log and the hook exits 0. pre-tool gives up after two seconds;
+edit errors fail open, pointer errors deny the tool call.
 
 As described in docs/relay-hooks.md, session-start creates the run's scratch directory and, in a relay run (CTRLB_RUN), adds
 the record block, and a session started from another agent's shell finds that agent (lib/spawn.py: a process record,
@@ -17,7 +17,7 @@ SessionEnd."""
 import json, os, signal, sys, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))
-import common, launch, model_call_guard, relay_hooks, rows_codex, spawn  # noqa: E402
+import common, launch, model_call_guard, pointer_hooks, relay_hooks, rows_codex, spawn  # noqa: E402
 from hooks_shared import CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text, decide, starters, _deny  # noqa: E402
 
 SYNC_S, ASYNC_S = 5, 90
@@ -112,7 +112,14 @@ def session_run(cfg, sid, transcript):
 
 def pre_tool(cfg, inp):
     """For apply_patch: the paths come from the patch's *** Update File / Add File / Delete File lines."""
-    if common.relay_off(cfg) or cfg['enforce'] == 'off':
+    if common.relay_off(cfg):
+        return None
+    if pointer_hooks.tool_name(inp) == 'done':
+        return pointer_hooks.prepare_done(inp)
+    if pointer_hooks.tool_name(inp) == 'claim':
+        run, _ = session_run(cfg, inp.get('session_id') or '', inp.get('transcript_path'))
+        return pointer_hooks.prepare_claim(cfg, inp, run)
+    if cfg['enforce'] == 'off':
         return None
     paths = rows_codex.input_paths(inp.get('tool_input'))
     if not paths:
@@ -249,12 +256,14 @@ def main():
         except Exception as e:
             common.log(f"codex launch result: {type(e).__name__}: {str(e)[:200]}")
         upload(cfg, [inp.get('agent_transcript_path') or inp.get('transcript_path')], ASYNC_S, event, sid)
+    elif mode == 'pre-approve':
+        out = pointer_hooks.approval(inp)
     elif mode == 'pre-tool':
         try:
             out = pre_tool(cfg, inp)
-        except BaseException as e:      # fail open: the patch goes ahead
-            common.log(f"codex pre-tool fail open: {type(e).__name__}: {str(e)[:200]}")
-            out = None
+        except BaseException as e:      # patch errors allow; local pointer errors deny
+            out = pointer_hooks.on_error(inp, e)
+            common.log(f"codex pre-tool {'pointer refusal' if out else 'fail open'}: {type(e).__name__}: {str(e)[:200]}")
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
     elif mode == 'pre-bash':

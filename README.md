@@ -55,6 +55,7 @@ python3 -I install.py --codex
 
 - `[mcp_servers.ctrlb]` with the CtrlB URL plus `/mcp` and `bearer_token_env_var = "CTRLB_KEY"`. Codex reads the key from the environment; the key is never written into the file. `env_http_headers` sends `CTRLB_RUN` and `CTRLB_AGENT` as `X-CtrlB-Run` and `X-CtrlB-Agent` when they are set.
 - `[[hooks.<Event>]]` tables for `SessionStart`, `SubagentStart`, `PreCompact`, `SessionEnd`, `Stop`, `SubagentStop` and `PreToolUse` (matcher `apply_patch`). Each calls `codex/hook.py` in the clone, so keep the clone where it is.
+- PreToolUse on `done` and `claim` computes result pointers and checks needed results using `ctrlb pointer make` and `ctrlb pointer check`. PreToolUse on `Bash` refuses approval commands from the agent; run approvals yourself in a terminal. Install or update the `ctrlb` binary to use file and commit results. See [Relay hooks](docs/relay-hooks.md#result-pointers-and-approvals).
 
 It copies the old file to `config.toml.ctrlb-backup-<time>` before it writes. Running it again changes nothing. It refuses to run when `config.toml` already has an MCP server named `ctrlb`. Codex skips new or changed hooks until you trust them: start Codex and run `/hooks` once.
 
