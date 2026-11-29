@@ -124,6 +124,59 @@ class PointerHooks(unittest.TestCase):
                 with self.subTest(script=script, command=command):
                     self.assertEqual(self.call(script, 'Bash', dict(command=command), mode='pre-approve'), {})
 
+    def test_human_commands_are_refused_for_both_programs(self):
+        commands = ('ctrlb plan approve garden 1',
+                    'ctrlb workflow approve garden watering',
+                    'ctrlb workflow resolve garden watering --ok',
+                    'ctrlb-workflow approve garden watering',
+                    'ctrlb-workflow resolve garden watering --ok')
+        forms = ('{}', './bin/{}', '/usr/local/bin/{}',
+                 'timeout 5s {}', 'command {}',
+                 'env CTRLB_RUN=garden /usr/local/bin/{}',
+                 'env -u UNUSED ./bin/{}', 'CTRLB_RUN=garden {}',
+                 'sh -c "{}"', 'if {}; then true; fi',
+                 'true && {}', 'echo "$({})"', 'echo `{}`')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in commands:
+                for form in forms:
+                    wrapped = form.format(command)
+                    with self.subTest(script=script, command=wrapped):
+                        out = self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve')
+                        self.assertEqual(out.get('permissionDecision'), 'deny')
+                        self.assertIn('terminal', out.get('permissionDecisionReason', ''))
+
+    def test_workflow_decisions_require_a_person_for_every_action(self):
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for program in ('ctrlb workflow', 'ctrlb-workflow'):
+                for action in ('approve', 'approve garden watering --yes',
+                               'approve garden watering --no', 'resolve',
+                               'resolve garden watering --ok', 'resolve garden watering --retry',
+                               'resolve garden watering --failed',
+                               'resolve garden watering --retry-from planting'):
+                    command = program + ' ' + action
+                    with self.subTest(script=script, command=command):
+                        for value in (command, command.split()):
+                            out = self.call(script, 'Bash', dict(command=value), mode='pre-approve')
+                            self.assertEqual(out.get('permissionDecision'), 'deny')
+
+    def test_other_workflow_commands_and_literal_text_are_allowed(self):
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for program in ('ctrlb', 'ctrlb workflow', 'ctrlb-workflow'):
+                for action in ('status', 'start', 'cancel', 'serve'):
+                    command = program + ' ' + action
+                    for form in ('{}', '/usr/local/bin/{}', 'timeout 5s ./bin/{}',
+                                 'env CTRLB_RUN=garden {}', 'CTRLB_RUN=garden {}',
+                                 'sh -c "{}"', 'if {}; then true; fi', 'echo "$({})"'):
+                        wrapped = form.format(command)
+                        with self.subTest(script=script, command=wrapped):
+                            self.assertEqual(self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve'), {})
+                for action in ('approve', 'resolve'):
+                    command = program + ' ' + action + ' garden watering'
+                    for form in ("echo '{}'", 'printf "%s" "{}"', 'sh -c "echo \'{}\'"'):
+                        literal = form.format(command)
+                        with self.subTest(script=script, command=literal):
+                            self.assertEqual(self.call(script, 'Bash', dict(command=literal), mode='pre-approve'), {})
+
     def test_done_refuses_unusable_helpers(self):
         args = dict(resource='watering', results=[dict(kind='file', place='schedule.json', witnessed=True)])
         for script in (fixtures.HOOK, fixtures.CODEX_HOOK):

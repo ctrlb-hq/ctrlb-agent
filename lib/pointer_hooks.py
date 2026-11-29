@@ -15,6 +15,10 @@ from paths import key
 
 FILE_HASH_RE = re.compile(r'[0-9a-f]{64}')
 HELPER_S = 1.5
+HUMAN_ONLY_COMMANDS = {
+    'ctrlb': (('plan', 'approve'), ('workflow', 'approve'), ('workflow', 'resolve')),
+    'ctrlb-workflow': (('approve',), ('resolve',)),
+}
 
 
 class PointerCheckError(Exception):
@@ -67,9 +71,9 @@ def _approves(command, depth=0):
         if not start:
             continue
         prog = os.path.basename(word)
-        if prog == 'ctrlb':
-            if (words[i + 1:i + 3] in (['plan', 'approve'], ['workflow', 'approve'],
-                                      ['workflow', 'resolve'])):
+        if prog in HUMAN_ONLY_COMMANDS:
+            if any(tuple(words[i + 1:i + 1 + len(subcommand)]) == subcommand
+                   for subcommand in HUMAN_ONLY_COMMANDS[prog]):
                 return True
         elif prog in ('sh', 'bash', 'zsh', 'dash'):
             for k in range(i + 1, len(words) - 1):

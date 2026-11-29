@@ -62,7 +62,7 @@ Before a named `claim`, the hook reads `GET .../tasks`. A task with `pointer_gat
 
 Pointer creation has a shared 1.5 s budget; a claim's task read gets 0.5 s and its helper gets 1 s, within the pre-tool alarm at 2 s. An unsuccessful read sends no new receipt; the server still refuses a gated claim with `pointer_check_needed`. A caller receipt is never forwarded when that read fails. `claim(next=true)` and `done(next=true)` leave gated tasks for an explicit claim. Calls without pointers keep their existing behavior.
 
-PreToolUse on `Bash` also runs `pre-approve`, independently of `guardModelCalls`. It refuses `ctrlb plan approve`, `ctrlb workflow approve` and `ctrlb workflow resolve`: a person must review and run the approval or resolution in their own terminal. This checks command text, including common shell wrappers and shell `-c`; it does not prove who approved or inspect script files. Claude Code loads these extra claim and approval registrations from `hooks/pointers.json`, named in the plugin manifest, alongside `hooks/hooks.json`.
+PreToolUse on `Bash` also runs `pre-approve`, independently of `guardModelCalls`. It refuses `ctrlb plan approve`, `ctrlb workflow approve`, `ctrlb workflow resolve`, `ctrlb-workflow approve` and `ctrlb-workflow resolve`: a person must review and run the approval or resolution in their own terminal. This checks command text, including executable paths, common shell wrappers and shell `-c`; it does not prove who approved or inspect script files. `status`, `start`, `cancel` and `serve` remain available to agents. Claude Code loads these extra claim and approval registrations from `hooks/pointers.json`, named in the plugin manifest, alongside `hooks/hooks.json`.
 
 ### Spawning a sub-agent registers a task
 
