@@ -108,10 +108,20 @@ def _command_approves(words, depth):
         if prog in HUMAN_ONLY_COMMANDS:
             return any(tuple(words[i + 1:i + 1 + len(subcommand)]) == subcommand
                        for subcommand in HUMAN_ONLY_COMMANDS[prog])
-        if prog in ('sh', 'bash', 'zsh', 'dash'):
-            for k in range(i + 1, len(words) - 1):
-                if words[k].startswith('-') and 'c' in words[k][1:]:
-                    return _approves(words[k + 1], depth + 1)
+        if prog in ('sh', 'bash', 'zsh', 'dash', 'ksh'):
+            i += 1
+            while i < len(words):
+                option = words[i]
+                i += 1
+                if option in ('-', '--') or not option.startswith(('-', '+')):
+                    break  # A script name or end of options is not a command string.
+                if option.startswith('--'):
+                    if option in ('--rcfile', '--init-file'):
+                        i += 1
+                elif option in ('-o', '+o'):
+                    i += 1
+                elif option.startswith('-') and 'c' in option[1:]:
+                    return i < len(words) and _approves(words[i], depth + 1)
             return False
         if model_call_guard.ASSIGN_RE.match(word) or word in model_call_guard.RESERVED:
             i += 1
@@ -132,12 +142,12 @@ def _after_wrapper(words, i, wrapper):
         i += 1
         if option == '--':
             break
-        if wrapper == 'command' and any(flag in option[1:] for flag in 'vV'):
-            return len(words)  # command -v/-V looks up names without running them.
         if option.startswith('--'):
             if option in value_options:
                 i += 1
         else:
+            if wrapper == 'command' and any(flag in option[1:] for flag in 'vV'):
+                return len(words)  # command -v/-V looks up names without running them.
             # In a short-option group, an operand uses the rest of the word or the next word.
             for k, flag in enumerate(option[1:], 2):
                 if wrapper == 'xargs' and flag in 'eil':

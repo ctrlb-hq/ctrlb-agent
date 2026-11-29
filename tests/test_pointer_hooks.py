@@ -17,6 +17,10 @@ import run_tests as fixtures
 HUMAN_COMMAND_CASES = ('ctrlb plan approve garden 1', 'ctrlb workflow approve garden watering',
                        'ctrlb workflow resolve garden watering --ok',
                        'ctrlb-workflow approve garden watering', 'ctrlb-workflow resolve garden watering --ok')
+SHELL_COMMAND_PREFIXES = ('bash --norc -c', 'bash --noprofile --norc -c', 'bash -lc',
+                          'bash -o pipefail -c', 'sh -ec', 'zsh -ic', 'bash --rcfile x -c',
+                          'bash --init-file x -c', 'bash --login --posix -c',
+                          'bash +o pipefail -c', 'dash -c', 'ksh -c')
 
 
 class PointerHooks(unittest.TestCase):
@@ -156,6 +160,34 @@ class PointerHooks(unittest.TestCase):
                     with self.subTest(script=script, command=prefix + command):
                         out = self.call(script, 'Bash', dict(command=prefix + command), mode='pre-approve')
                         self.assertEqual(out.get('permissionDecision'), 'deny')
+
+    def test_shell_options_preserve_human_command_string(self):
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in HUMAN_COMMAND_CASES:
+                for prefix in SHELL_COMMAND_PREFIXES:
+                    wrapped = prefix + ' "' + command + '"'
+                    with self.subTest(script=script, command=wrapped):
+                        out = self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve')
+                        self.assertEqual(out.get('permissionDecision'), 'deny')
+
+    def test_shell_options_keep_allowed_commands_and_literals(self):
+        commands = ('ctrlb plan show garden', 'ctrlb workflow status garden',
+                    'ctrlb workflow start --plan garden --version 1', 'ctrlb workflow cancel garden',
+                    'ctrlb-workflow status garden', 'ctrlb-workflow start --plan garden --version 1',
+                    'ctrlb-workflow cancel garden', "echo 'ctrlb workflow resolve garden watering --ok'",
+                    "printf '%s' 'ctrlb-workflow approve garden watering'")
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in commands:
+                for prefix in SHELL_COMMAND_PREFIXES:
+                    wrapped = prefix + ' "' + command + '"'
+                    with self.subTest(script=script, command=wrapped):
+                        self.assertEqual(self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve'), {})
+            for command in ('bash -- script -c "ctrlb plan approve garden 1"',
+                            'bash script -c "ctrlb-workflow resolve garden watering --ok"',
+                            'bash --rcfile "-c" script "ctrlb plan approve garden 1"',
+                            'bash --init-file "-ic" script "ctrlb-workflow approve garden watering"'):
+                with self.subTest(script=script, command=command):
+                    self.assertEqual(self.call(script, 'Bash', dict(command=command), mode='pre-approve'), {})
 
     def test_redirections_preserve_human_command_position(self):
         forms = ('</dev/tty {}', '2>/dev/null {}', '>out {}', '2> /dev/null {}',
