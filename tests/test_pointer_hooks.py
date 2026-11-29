@@ -336,6 +336,8 @@ class PointerHooks(unittest.TestCase):
         self.assertTrue(any(re.search(g['matcher'], 'Bash') and any(h['command'].endswith(' pre-approve')
                             for h in g['hooks']) for g in groups))
 
+        if not fixtures.can_validate_toml():
+            return
         p = subprocess.run([sys.executable, '-I', fixtures.INSTALL, '--mcp-url', self.env['CTRLB_URL'] + '/mcp',
                             '--config', str(self.top / 'config.toml')], capture_output=True, text=True, env=self.env)
         self.assertEqual(p.returncode, 0, p.stderr)
