@@ -8600,6 +8600,30 @@ def test_launch_result_synced():
           and not os.path.exists(os.path.join(watch, 'result', name2))
           and launch.watch_dir({}) == os.path.join(os.path.expanduser('~'), '.ctrlb', 'watch'), got)
 
+def test_hook_files():
+    import importlib.util
+    import unittest
+
+    # The hook cases use this module's fixtures, including when this file is the script.
+    sys.modules.setdefault('run_tests', sys.modules[__name__])
+
+    class Checks(unittest.TestResult):
+        def startTest(self, test):
+            super().startTest(test)
+            self.before = len(self.errors), len(self.failures)
+
+        def stopTest(self, test):
+            problems = self.errors[self.before[0]:] + self.failures[self.before[1]:]
+            check(test.id(), not problems, '\n'.join(detail for _, detail in problems))
+            super().stopTest(test)
+
+    for name in ('test_pointer_hooks', 'test_run_settings'):
+        spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, name + '.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        unittest.defaultTestLoader.loadTestsFromModule(module).run(Checks())
+
+
 def main():
     seeker = Seeker()
     run_test(test_runner_failure_reporting)
@@ -8698,6 +8722,7 @@ def main():
     run_test(test_validate)
     run_test(test_codex_install_hardening)
     run_test(test_hardening, seeker)
+    run_test(test_hook_files)
     seeker.httpd.shutdown()
     seeker.httpd.server_close()
     fails = [r for r in results if not r[1]]

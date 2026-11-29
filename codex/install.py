@@ -4,7 +4,8 @@
                         (bearer_token_env_var), never written into the file; X-CtrlB-Run and X-CtrlB-Agent are sent
                         from CTRLB_RUN and CTRLB_AGENT when they are set (env_http_headers)
   [[hooks.<Event>]]     SessionStart, SubagentStart, PreCompact, SessionEnd, Stop, SubagentStop and PreToolUse
-                        (matcher apply_patch; and matcher Bash when guardModelCalls is on), each calling codex/hook.py
+                        (apply_patch, done, claim and Bash approval checks; also Bash model checks when
+                        guardModelCalls is on), each calling codex/hook.py
                         from this repo
   [otel]                only with --otel: Codex's own OTLP log export, straight to the lake's OTLP endpoint
 
@@ -27,17 +28,19 @@ import redact  # noqa: E402
 BEGIN = '# >>> ctrlb-agent: written by codex/install.py; run it again to change this block, --uninstall to remove it'
 END = '# <<< ctrlb-agent'
 HOOK = os.path.realpath(os.path.join(HERE, 'hook.py'))
-# (event, hook.py mode, timeout seconds, matcher, async)
-HOOKS = [('SessionStart', 'session-start', 10, None, False),
-         ('SubagentStart', 'subagent-start', 10, None, False),
-         ('PreCompact', 'flush', 10, None, False),
-         ('SessionEnd', 'session-end', 10, None, False),
-         ('Stop', 'upload', 120, None, True),
-         ('SubagentStop', 'upload', 120, None, True),
-         ('PreToolUse', 'pre-tool', 5, 'apply_patch', False)]
-# guardModelCalls: written only when the setting is on, so Codex runs no hook on every shell command for users who
-# have not turned the guard on. Turning it on later means running this installer again (and /hooks once).
-GUARD_HOOK = ('PreToolUse', 'pre-bash', 5, 'Bash', False)
+# (event, hook.py mode, timeout seconds, matcher, async, inline TOML)
+HOOKS = [('SessionStart', 'session-start', 10, None, False, False),
+         ('SubagentStart', 'subagent-start', 10, None, False, False),
+         ('PreCompact', 'flush', 10, None, False, False),
+         ('SessionEnd', 'session-end', 10, None, False, False),
+         ('Stop', 'upload', 120, None, True, False),
+         ('SubagentStop', 'upload', 120, None, True, False),
+         ('PreToolUse', 'pre-tool', 5, 'apply_patch', False, False),
+         ('PreToolUse', 'pre-tool', 5, 'mcp__ctrlb__done|mcp__ctrlb__claim', False, True),
+         ('PreToolUse', 'pre-approve', 5, 'Bash', False, True)]
+# guardModelCalls adds the model check only when the setting is on. Approval checks always run.
+# Turning the model check on later means running this installer again (and /hooks once).
+GUARD_HOOK = ('PreToolUse', 'pre-bash', 5, 'Bash', False, False)
 EVENT_KEYS = {'hooks.' + h[0] for h in HOOKS}
 HEADER_RE = re.compile(r'^\s*\[(\[?)\s*([^\[\]]+?)\s*\]\]?\s*(?:#.*)?$')
 KEY_RE = re.compile(r'^\s*([A-Za-z0-9_\-."\' ]+?)\s*=')
@@ -70,14 +73,14 @@ def block(mcp_url, otel_endpoint='', otel_headers=None, guard=False):
              'bearer_token_env_var = "CTRLB_KEY"',
              'env_http_headers = { "X-CtrlB-Run" = "CTRLB_RUN", "X-CtrlB-Agent" = "CTRLB_AGENT" }',
              '']
-    for event, mode, timeout, matcher, run_async in HOOKS + ([GUARD_HOOK] if guard else []):
+    for event, mode, timeout, matcher, run_async, inline in HOOKS + ([GUARD_HOOK] if guard else []):
         lines.append(f'[[hooks.{event}]]')
         if matcher:
             lines.append(f'matcher = {q(matcher)}')
-        lines += [f'[[hooks.{event}.hooks]]', 'type = "command"', f'command = {q(f"python3 -I {sh_dq(HOOK)} {mode}")}',
-                  f'timeout = {timeout}']
+        fields = ['type = "command"', f'command = {q(f"python3 -I {sh_dq(HOOK)} {mode}")}', f'timeout = {timeout}']
         if run_async:
-            lines.append('async = true')
+            fields.append('async = true')
+        lines += ['hooks = [{ ' + ', '.join(fields) + ' }]'] if inline else [f'[[hooks.{event}.hooks]]'] + fields
         lines.append('')
     if otel_endpoint:
         lines += ['[otel]', 'log_user_prompt = true', 'log_agent_responses = true', '',

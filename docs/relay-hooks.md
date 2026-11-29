@@ -6,7 +6,7 @@ slug: relay-hooks
 
 # Relay hooks
 
-The plugin's hooks run `python3 -I plugin/hooks/hook.py <mode>` (Codex: `codex/hook.py`) with the hook's JSON on stdin. A hook never fails a session: every error goes to `~/.ctrlb/hooks.log` and the hook exits 0. Every Relay hook is built to fail open: when CtrlB is slow, down or answers an error, the session goes on as if the hook were not there. This page lists, per hook, the event, the input fields it relies on, what it writes and its time budget. The field names and budgets are from the Claude Code hooks reference (code.claude.com/docs/en/hooks.md; sections cited by name below).
+The plugin's hooks run `python3 -I plugin/hooks/hook.py <mode>` (Codex: `codex/hook.py`) with the hook's JSON on stdin. A hook never fails a session: every error goes to `~/.ctrlb/hooks.log` and the hook exits 0. Edit and session hooks fail open when CtrlB is unavailable. Result pointers require a successful local helper; a helper error refuses that tool call. This page lists, per hook, the event, the input fields it relies on, what it writes and its time budget. The field names and budgets are from the Claude Code hooks reference (code.claude.com/docs/en/hooks.md; sections cited by name below).
 
 ## Fields the hooks rely on
 
@@ -51,6 +51,20 @@ A hook "is in a relay run" as the session-end handoff decides it: `CTRLB_RUN` is
 | Session-end handoff (`session-end`) | SessionEnd | 10 s (the 1.5 s budget applies) | synchronous, 0.8 s | `POST .../handoffs` `{all: true, to: ""}` | nothing written |
 
 Every call goes to the CtrlB URL under the agent's key (`Authorization: Bearer`), as every other hook call does.
+
+### Result pointers and approvals
+
+At session start, the hooks read `run.settings` from `GET .../tasks`. When `branch_rule` is set, the session context names the rule and `base_branch`. A run without a branch rule adds no instruction. Before a first claim, including `claim(next=true)`, `done(next=true)` and reopening a finished task, `results_in_git: true` makes the hook read `git rev-parse HEAD` in the claim's working directory and add `claim_commit`. Missing git, an unborn HEAD, a timeout or a directory outside git adds nothing. This lookup changes no files or branches. Renewals and takeovers retain the round's saved commit in Relay.
+
+PreToolUse on `done` reads `tool_input.results`. For each `file` or `git_commit`, the hook runs `ctrlb pointer make <kind> <place>` in the tool's working directory. It replaces any caller check value with the helper's value and sets `witnessed: true`, preserving `what` and the other tool arguments. Other result kinds get `witnessed: false`. Claude Code also checks the evidence against its Bash record as before. Codex witnesses result pointers; it has no post-tool evidence record.
+
+Before a named `claim`, the hook reads `GET .../tasks`. A task with `pointer_gated: true` needs `ctrlb pointer check <run> <task>`. Its receipt becomes `tool_input.pointer_check`, including on takeover or reopen. The hook checks the receipt's workspace, run, task, round and pointer set against that read. A helper that is missing, old, fails, times out or returns an invalid answer refuses the call and asks the user to install or update `ctrlb`. The helper comes from `CTRLB_BIN`, `<CTRLB_HOME>/bin/ctrlb`, or `PATH`. It needs the CLI's `config.json` for a pointer check.
+
+Pointer creation has a shared 1.5 s budget; a claim's task read gets 0.5 s and its helper gets 1 s, within the pre-tool alarm at 2 s. An unsuccessful read sends no new receipt; the server still refuses a gated claim with `pointer_check_needed`. A caller receipt is never forwarded when that read fails. `claim(next=true)` and `done(next=true)` leave gated tasks for an explicit claim. Calls without pointers keep their existing behavior.
+
+PreToolUse on `Bash` also runs `pre-approve`, independently of `guardModelCalls`. It refuses `ctrlb plan approve`, `ctrlb workflow approve`, `ctrlb workflow resolve`, `ctrlb-workflow approve` and `ctrlb-workflow resolve`: a person must review and run the approval or resolution in their own terminal. This checks command text, including executable paths, common shell wrappers and shell `-c`; it does not prove who approved or inspect script files. `status`, `start`, `cancel` and `serve` remain available to agents. Claude Code loads these extra claim and approval registrations from `hooks/pointers.json`, named in the plugin manifest, alongside `hooks/hooks.json`.
+
+The guard stops mistakes; it is not a sandbox, and a person's approval remains a terminal question in the program itself.
 
 ### Spawning a sub-agent registers a task
 
@@ -137,7 +151,9 @@ The hook reads only the command text and calls nothing. It splits the command as
 
 | Hook | Codex |
 |---|---|
-| Spawn registers a task | No: Codex's hooks give no sub-agent spawn tool input to read (its PreToolUse hook is installed for `apply_patch` only). |
+| Spawn registers a task | No: Codex's hooks give no sub-agent spawn tool input to read. |
+| Result pointers | Yes: PreToolUse on `done` and `claim` calls the same local helpers. |
+| Approval commands | Yes: PreToolUse on `Bash` refuses agent approval commands. |
 | Artefacts | No: Codex has no hook after a tool call. |
 | Record at session start and scratch directory | Yes: `codex/hook.py session-start` adds the same block (artefacts only from the record; Codex posts none). |
 | autoSlots | No: with no hook after a patch, a slot claimed before it could not be released after it. Codex agents claim `slot:REGISTRY.md` themselves (see [Relay tools](relay-tools.md#slots)). |
@@ -145,7 +161,7 @@ The hook reads only the command text and calls nothing. It splits the command as
 | Started agent finds its parent | Yes, by process record (Codex has no environment file). A Codex session leaves its record for the agents it starts, and a Codex session started from another agent's shell finds that agent. |
 | spawnIdleMinutes | Yes: the watchdog reads the session's rollout file. |
 | Session started for one task | Yes: the same rules and marker; the result is read from the worker's rollout (Stop, PreCompact and SessionEnd). |
-| Model CLI time limit | Yes, when `guardModelCalls` is on when you run `codex/install.py`: the installer then writes a PreToolUse hook with matcher `Bash` (Codex matches its shell tools as `Bash`). With the setting off, it writes no such hook, so Codex runs no CtrlB hook on each shell command. After you turn the setting on, run the installer again and approve the new hook with `/hooks`. |
+| Model CLI time limit | Yes, when `guardModelCalls` is on when you run `codex/install.py`: the installer then writes an additional PreToolUse hook with matcher `Bash` (Codex matches its shell tools as `Bash`). After you turn the setting on, run the installer again and approve the new hook with `/hooks`. |
 
 ## CtrlB reads and writes this needs
 

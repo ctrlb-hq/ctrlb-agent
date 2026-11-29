@@ -35,6 +35,8 @@ import model_call_guard
 from redact import redact
 
 VERSION = '0.3.0'
+CTRLB_TOOL_PREFIXES = ('mcp__ctrlb__', 'mcp__plugin_ctrlb-agent_ctrlb__')
+COMMIT_ID_RE = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
 HOME = os.environ.get('CTRLB_HOME') or os.path.expanduser('~/.ctrlb')
 NAME_RE = re.compile(r'^[A-Za-z0-9_]{1,64}$')
 DEFAULT_DATASET = 'agent_sessions'

@@ -205,7 +205,7 @@ def _substitutions(line):
     return subs
 
 
-def _drop_heredocs(text):
+def drop_heredocs(text):
     """The command without heredoc bodies: their lines are data, not commands. A body whose delimiter is not quoted
     keeps its $( ) and ` ` substitutions, each as a line of its own after the operator's line, because the shell runs
     them. A body ends at a line that is exactly its delimiter (<<- strips leading tabs first)."""
@@ -297,7 +297,7 @@ def _sub_text(text, i, j):
     return text[i + 1:j - 1] if text[i] == '`' else text[i + 2:j - 1]
 
 
-def _lex(text):
+def lex(text):
     """The command as the shell splits it: [('word', text, subs), ('qword', text, subs) for a word with quoting in it,
     or ('sep', text, [])]. Quotes are removed from a word;
     text in quotes never separates commands. subs: the text of each $( ) and ` ` in the word that the shell runs (not
@@ -643,7 +643,7 @@ def _scan(seg, timeout, found, depth, funcs=None):
 def _walk(text, timeout, found, depth=0, funcs=None):
     if depth > MAX_DEPTH:
         return
-    _run(_lex(_drop_heredocs(text).replace('\\\n', ' ')), timeout, found, depth, funcs)
+    _run(lex(drop_heredocs(text).replace('\\\n', ' ')), timeout, found, depth, funcs)
 
 
 def model_calls(command):
