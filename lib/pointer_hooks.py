@@ -19,6 +19,24 @@ HUMAN_ONLY_COMMANDS = {
     'ctrlb': (('plan', 'approve'), ('workflow', 'approve'), ('workflow', 'resolve')),
     'ctrlb-workflow': (('approve',), ('resolve',)),
 }
+# Options with required operands; other wrapper options consume only their own word.
+WRAPPER_VALUE_OPTIONS = {
+    'env': ('-u', '--unset', '-C', '--chdir'),
+    'exec': ('-a',),
+    'timeout': ('-k', '--kill-after', '-s', '--signal'),
+    'gtimeout': ('-k', '--kill-after', '-s', '--signal'),
+    'nohup': (),
+    'nice': ('-n', '--adjustment'),
+    'command': (),
+    'sudo': ('-u', '--user', '-g', '--group', '-h', '--host', '-p', '--prompt',
+             '-C', '--close-from', '-T', '--command-timeout', '-R', '--chroot',
+             '-D', '--chdir', '-r', '--role', '-t', '--type', '-U', '--other-user'),
+    'time': ('-f', '--format', '-o', '--output'),
+    'stdbuf': ('-i', '--input', '-o', '--output', '-e', '--error'),
+    'setsid': (),
+    'xargs': ('-a', '--arg-file', '-d', '--delimiter', '-E', '-I', '-L',
+              '-n', '--max-args', '-P', '--max-procs', '-s', '--max-chars'),
+}
 
 
 class PointerCheckError(Exception):
@@ -56,43 +74,79 @@ def _approves(command, depth=0):
         tokens = model_call_guard.lex(model_call_guard.drop_heredocs(command).replace('\\\n', ''))
     except ValueError:
         return False
-    words = [t[1] for t in tokens]
     if any(_approves(inner, depth + 1) for t in tokens for inner in t[2]):
         return True
-    start = True
-    skip = 0
-    for i, (kind, word, _) in enumerate(tokens):
-        if skip:
-            skip -= 1
+    # Redirects are not command arguments, wherever they occur in a simple command.
+    command_tokens = []
+    target = False
+    for token in tokens:
+        kind, word, _ = token
+        if target and kind != 'sep':
+            target = False
             continue
+        target = kind == 'word' and bool(model_call_guard.REDIRECT_RE.fullmatch(word))
+        if not target:
+            command_tokens.append(token)
+    tokens = command_tokens
+    words = []
+    for kind, word, _ in tokens:
         if kind == 'sep':
-            start = True
-            continue
-        if not start:
-            continue
+            if _command_approves(words, depth):
+                return True
+            words = []
+        else:
+            words.append(word)
+    return _command_approves(words, depth)
+
+
+def _command_approves(words, depth):
+    """Find the program after assignments and each wrapper's options and operands."""
+    i = 0
+    while i < len(words):
+        word = words[i]
         prog = os.path.basename(word)
         if prog in HUMAN_ONLY_COMMANDS:
-            if any(tuple(words[i + 1:i + 1 + len(subcommand)]) == subcommand
-                   for subcommand in HUMAN_ONLY_COMMANDS[prog]):
-                return True
-        elif prog in ('sh', 'bash', 'zsh', 'dash'):
+            return any(tuple(words[i + 1:i + 1 + len(subcommand)]) == subcommand
+                       for subcommand in HUMAN_ONLY_COMMANDS[prog])
+        if prog in ('sh', 'bash', 'zsh', 'dash'):
             for k in range(i + 1, len(words) - 1):
                 if words[k].startswith('-') and 'c' in words[k][1:]:
-                    if _approves(words[k + 1], depth + 1):
-                        return True
-                    break
-        # Prefixes keep the next word in command position; their arguments are skipped until the program.
-        elif model_call_guard.ASSIGN_RE.match(word) or word in model_call_guard.RESERVED:
+                    return _approves(words[k + 1], depth + 1)
+            return False
+        if model_call_guard.ASSIGN_RE.match(word) or word in model_call_guard.RESERVED:
+            i += 1
             continue
-        elif prog in ('env', 'timeout', 'gtimeout', 'command', 'exec', 'nohup', 'time', 'setsid'):
+        if prog in WRAPPER_VALUE_OPTIONS:
+            i = _after_wrapper(words, i + 1, prog)
+            if prog in ('timeout', 'gtimeout'):
+                i += 1  # duration, after the wrapper's options
             continue
-        elif word in ('-u', '--unset', '-C', '--chdir', '-k', '--kill-after', '-s', '--signal'):
-            skip = 1
-            continue
-        elif word.startswith('-') or prog[:1].isdigit():
-            continue
-        start = False
+        return False
     return False
+
+
+def _after_wrapper(words, i, wrapper):
+    value_options = WRAPPER_VALUE_OPTIONS[wrapper]
+    while i < len(words) and words[i].startswith('-') and words[i] != '-':
+        option = words[i]
+        i += 1
+        if option == '--':
+            break
+        if wrapper == 'command' and any(flag in option[1:] for flag in 'vV'):
+            return len(words)  # command -v/-V looks up names without running them.
+        if option.startswith('--'):
+            if option in value_options:
+                i += 1
+        else:
+            # In a short-option group, an operand uses the rest of the word or the next word.
+            for k, flag in enumerate(option[1:], 2):
+                if wrapper == 'xargs' and flag in 'eil':
+                    break  # Optional operands must be attached, never the following word.
+                if '-' + flag in value_options:
+                    if k == len(option):
+                        i += 1
+                    break
+    return i
 
 
 def _helper(args, cwd, deadline):

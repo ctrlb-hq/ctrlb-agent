@@ -14,6 +14,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_tests as fixtures
 
+HUMAN_COMMAND_CASES = ('ctrlb plan approve garden 1', 'ctrlb workflow approve garden watering',
+                       'ctrlb workflow resolve garden watering --ok',
+                       'ctrlb-workflow approve garden watering', 'ctrlb-workflow resolve garden watering --ok')
+
 
 class PointerHooks(unittest.TestCase):
     def setUp(self):
@@ -144,6 +148,77 @@ class PointerHooks(unittest.TestCase):
                         out = self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve')
                         self.assertEqual(out.get('permissionDecision'), 'deny')
                         self.assertIn('terminal', out.get('permissionDecisionReason', ''))
+
+    def test_exec_options_preserve_human_command_position(self):
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in HUMAN_COMMAND_CASES:
+                for prefix in ('exec -a display ', 'exec -c -l -a display ', 'exec -cl -a display -- '):
+                    with self.subTest(script=script, command=prefix + command):
+                        out = self.call(script, 'Bash', dict(command=prefix + command), mode='pre-approve')
+                        self.assertEqual(out.get('permissionDecision'), 'deny')
+
+    def test_redirections_preserve_human_command_position(self):
+        forms = ('</dev/tty {}', '2>/dev/null {}', '>out {}', '2> /dev/null {}',
+                 '<<< "input text" {}', '{} >out', 'CTRLB_RUN=garden 3<>state {}',
+                 'env 2>out -u UNUSED {}', 'exec -a 2>out display {}',
+                 '{} 2>&1', '<&0 {}', '&>out {}')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in HUMAN_COMMAND_CASES:
+                program, args = command.split(' ', 1)
+                for wrapped in [form.format(command) for form in forms] + [program + ' >out ' + args]:
+                    with self.subTest(script=script, command=wrapped):
+                        out = self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve')
+                        self.assertEqual(out.get('permissionDecision'), 'deny')
+
+    def test_wrapper_operands_preserve_human_command_position(self):
+        prefixes = ('env -i -u UNUSED CTRLB_RUN=garden ', 'env --unset=UNUSED ',
+                    'timeout --foreground -k 2s -s TERM 5s ', 'timeout -k2s 5s ',
+                    'nohup -- ', 'nice -n 5 ', 'nice --adjustment=5 ', 'command -p ',
+                    'sudo -n -u gardener -g staff ', 'sudo --user=gardener ',
+                    'time -p ', '/usr/bin/time -f "%e" -o timing ',
+                    'stdbuf -o L -e0 ', 'setsid -f ',
+                    'xargs -0 -n 1 -P 2 ', 'xargs --max-args=1 --replace={} ',
+                    'CTRLB_RUN=garden env -u UNUSED nice -n 5 exec -a display ')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in HUMAN_COMMAND_CASES:
+                for prefix in prefixes:
+                    with self.subTest(script=script, command=prefix + command):
+                        out = self.call(script, 'Bash', dict(command=prefix + command), mode='pre-approve')
+                        self.assertEqual(out.get('permissionDecision'), 'deny')
+
+    def test_wrapped_allowed_commands_and_quoted_arguments_are_allowed(self):
+        commands = ('ctrlb plan show garden', 'ctrlb workflow status garden',
+                    'ctrlb workflow start --plan garden --version 1', 'ctrlb workflow cancel garden',
+                    'ctrlb-workflow status garden', 'ctrlb-workflow start --plan garden --version 1',
+                    'ctrlb-workflow cancel garden', 'echo "ctrlb workflow resolve"',
+                    'printf "%s" "ctrlb-workflow approve"')
+        forms = ('exec -a display {}', '</dev/tty {}', '{} >out',
+                 'env -i -u UNUSED NAME=value {}', 'timeout -k 2s 5s {}', 'nohup -- {}',
+                 'nice -n 5 {}', 'command -p {}', 'sudo -n -u gardener {}',
+                 'time -f "%e" {}', 'stdbuf -oL {}', 'setsid -f {}', 'xargs -n1 {}')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in commands:
+                for form in forms:
+                    wrapped = form.format(command)
+                    with self.subTest(script=script, command=wrapped):
+                        self.assertEqual(self.call(script, 'Bash', dict(command=wrapped), mode='pre-approve'), {})
+            for command in ('echo ctrlb workflow resolve', 'echo exec -a display ctrlb-workflow resolve',
+                            'echo hello >ctrlb-workflow resolve',
+                            'exec -a ctrlb-workflow echo resolve', 'env -u ctrlb-workflow echo resolve',
+                            'time -o ctrlb-workflow echo resolve', 'xargs -I ctrlb-workflow echo resolve',
+                            'command -pv ctrlb-workflow resolve', 'command -V ctrlb plan approve'):
+                with self.subTest(script=script, command=command):
+                    self.assertEqual(self.call(script, 'Bash', dict(command=command), mode='pre-approve'), {})
+
+    def test_xargs_optional_operands_preserve_human_command_position(self):
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in HUMAN_COMMAND_CASES:
+                for prefix in ('xargs --replace ', 'xargs --eof ', 'xargs --max-lines ',
+                               'xargs -i ', 'xargs -l ', 'xargs -eSTOP -n1 ',
+                               'xargs -eSTOP ', 'xargs -iitemn '):
+                    with self.subTest(script=script, command=prefix + command):
+                        out = self.call(script, 'Bash', dict(command=prefix + command), mode='pre-approve')
+                        self.assertEqual(out.get('permissionDecision'), 'deny')
 
     def test_workflow_decisions_require_a_person_for_every_action(self):
         for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
