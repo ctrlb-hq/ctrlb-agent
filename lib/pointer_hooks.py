@@ -31,7 +31,7 @@ def needs_helper(kind):
 
 
 def approval(inp):
-    """Refuse the approval CLI in a shell tool, including wrappers and shell -c."""
+    """Refuse human-only CLI commands, including wrappers and shell -c."""
     args = inp.get('tool_input')
     command = args.get('command') if isinstance(args, dict) else args
     if not isinstance(command, (str, list)):
@@ -39,8 +39,8 @@ def approval(inp):
     if isinstance(command, list):
         command = shlex.join(command)
     if _approves(command):
-        return _deny('CtrlB Relay: approval must come from a person. Review the plan or workflow '
-                     'and run ctrlb plan approve or ctrlb workflow approve in your own terminal.')
+        return _deny('CtrlB Relay: approval and resolution must come from a person. Review the plan or workflow '
+                     'and run ctrlb plan approve, ctrlb workflow approve or ctrlb workflow resolve in your own terminal.')
     return None
 
 
@@ -68,7 +68,8 @@ def _approves(command, depth=0):
             continue
         prog = os.path.basename(word)
         if prog == 'ctrlb':
-            if words[i + 1:i + 2] in (['plan'], ['workflow']) and words[i + 2:i + 3] == ['approve']:
+            if (words[i + 1:i + 3] in (['plan', 'approve'], ['workflow', 'approve'],
+                                      ['workflow', 'resolve'])):
                 return True
         elif prog in ('sh', 'bash', 'zsh', 'dash'):
             for k in range(i + 1, len(words) - 1):
@@ -122,10 +123,22 @@ def on_error(inp, error):
     return failure(error) if local or isinstance(error, PointerCheckError) else None
 
 
-def prepare_done(inp):
+def prepare_done(cfg, inp, run):
     args = inp.get('tool_input')
-    if not isinstance(args, dict) or not args.get('results'):
+    if not isinstance(args, dict):
         return None
+    updated = args
+    if args.get('next'):
+        try:
+            listing = common.get_run_part(cfg, args.get('run_id') or run, 'tasks', timeout=0.5)
+            updated = run_settings.claim_input(args, inp.get('cwd'), listing, None)
+        except Exception:
+            pass
+    if not args.get('results'):
+        if updated == args:
+            return None
+        return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                      'updatedInput': updated}}
     deadline = time.monotonic() + HELPER_S
     results = []
     try:
@@ -145,7 +158,7 @@ def prepare_done(inp):
     except BaseException as e:
         return failure(e)
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
-                                  'updatedInput': dict(args, results=results)}}
+                                  'updatedInput': dict(updated, results=results)}}
 
 
 def prepare_claim(cfg, inp, run):

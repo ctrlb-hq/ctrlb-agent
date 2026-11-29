@@ -90,12 +90,12 @@ def pre_tool(cfg, inp):
         return None
     if (inp.get('tool_name') or '') in DONE_TOOLS:
         run, agent, sid = _who(cfg, inp)
-        prepared = pointer_hooks.prepare_done(inp)
+        prepared = pointer_hooks.prepare_done(cfg, inp, run)
         if prepared and prepared['hookSpecificOutput'].get('permissionDecision') == 'deny':
             return prepared
         args = prepared['hookSpecificOutput']['updatedInput'] if prepared else inp.get('tool_input')
         witnessed = witness(common.SessionRecord(run, agent).get(sid), args)
-        if prepared and witnessed and witnessed['hookSpecificOutput'].get('updatedInput'):
+        if prepared and witnessed and witnessed['hookSpecificOutput'].get('updatedInput') and 'results' in args:
             witnessed['hookSpecificOutput']['updatedInput']['results'] = args['results']
         return witnessed or prepared
     if pointer_hooks.tool_name(inp) == 'claim':

@@ -39,7 +39,7 @@ CtrlB Relay: your run id is <run> and your agent id is <agent>. ...
 
 A call with no run id answers `run_id is required: pass run_id, or connect with the X-CtrlB-Run header set`. `post`, `claim`, `release`, `done`, `handoff`, `ask`, `answer`, `brief`, `task` and `contract` need an agent too.
 
-Runs can provide `run.settings` in the tasks read: `branch_rule` (`one branch` or `one branch per task`), `base_branch`, and `results_in_git`. The hooks show the branch rule at session start. For git results, the hook supplies `claim_commit` from the checkout's HEAD on the first claim; Relay keeps that commit for the round through renewal and takeover. A task registered with `restart: clean` gets takeover instructions to make a separate checkout at that commit. The agent performs the checkout; the hooks only read git state.
+Runs can provide `run.settings` in the tasks read: `branch_rule` (`one branch` or `one branch per task`), `base_branch`, and `results_in_git`. The hooks show the branch rule at session start. For git results, the hook supplies `claim_commit` from the checkout's HEAD on the first claim, including the next task acquired by `done(next=true)`; Relay keeps that commit for the round through renewal and takeover. A task registered with `restart: clean` gets takeover instructions to make a separate checkout at that commit. The agent performs the checkout; the hooks only read git state.
 
 ## Session store tools
 

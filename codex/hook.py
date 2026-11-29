@@ -115,7 +115,8 @@ def pre_tool(cfg, inp):
     if common.relay_off(cfg):
         return None
     if pointer_hooks.tool_name(inp) == 'done':
-        return pointer_hooks.prepare_done(inp)
+        run, _ = session_run(cfg, inp.get('session_id') or '', inp.get('transcript_path'))
+        return pointer_hooks.prepare_done(cfg, inp, run)
     if pointer_hooks.tool_name(inp) == 'claim':
         run, _ = session_run(cfg, inp.get('session_id') or '', inp.get('transcript_path'))
         return pointer_hooks.prepare_claim(cfg, inp, run)

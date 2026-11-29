@@ -54,7 +54,7 @@ Every call goes to the CtrlB URL under the agent's key (`Authorization: Bearer`)
 
 ### Result pointers and approvals
 
-At session start, the hooks read `run.settings` from `GET .../tasks`. When `branch_rule` is set, the session context names the rule and `base_branch`. A run without a branch rule adds no instruction. Before a first claim, including `claim(next=true)` and reopening a finished task, `results_in_git: true` makes the hook read `git rev-parse HEAD` in the claim's working directory and add `claim_commit`. Missing git, an unborn HEAD, a timeout or a directory outside git adds nothing. This lookup changes no files or branches. Renewals and takeovers retain the round's saved commit in Relay.
+At session start, the hooks read `run.settings` from `GET .../tasks`. When `branch_rule` is set, the session context names the rule and `base_branch`. A run without a branch rule adds no instruction. Before a first claim, including `claim(next=true)`, `done(next=true)` and reopening a finished task, `results_in_git: true` makes the hook read `git rev-parse HEAD` in the claim's working directory and add `claim_commit`. Missing git, an unborn HEAD, a timeout or a directory outside git adds nothing. This lookup changes no files or branches. Renewals and takeovers retain the round's saved commit in Relay.
 
 PreToolUse on `done` reads `tool_input.results`. For each `file` or `git_commit`, the hook runs `ctrlb pointer make <kind> <place>` in the tool's working directory. It replaces any caller check value with the helper's value and sets `witnessed: true`, preserving `what` and the other tool arguments. Other result kinds get `witnessed: false`. Claude Code also checks the evidence against its Bash record as before. Codex witnesses result pointers; it has no post-tool evidence record.
 
@@ -62,7 +62,7 @@ Before a named `claim`, the hook reads `GET .../tasks`. A task with `pointer_gat
 
 Pointer creation has a shared 1.5 s budget; a claim's task read gets 0.5 s and its helper gets 1 s, within the pre-tool alarm at 2 s. An unsuccessful read sends no new receipt; the server still refuses a gated claim with `pointer_check_needed`. A caller receipt is never forwarded when that read fails. `claim(next=true)` and `done(next=true)` leave gated tasks for an explicit claim. Calls without pointers keep their existing behavior.
 
-PreToolUse on `Bash` also runs `pre-approve`, independently of `guardModelCalls`. It refuses `ctrlb plan approve` and `ctrlb workflow approve`: a person must review and run the approval in their own terminal. This checks command text, including common shell wrappers and shell `-c`; it does not prove who approved or inspect script files. Claude Code loads these extra claim and approval registrations from `hooks/pointers.json`, named in the plugin manifest, alongside `hooks/hooks.json`.
+PreToolUse on `Bash` also runs `pre-approve`, independently of `guardModelCalls`. It refuses `ctrlb plan approve`, `ctrlb workflow approve` and `ctrlb workflow resolve`: a person must review and run the approval or resolution in their own terminal. This checks command text, including common shell wrappers and shell `-c`; it does not prove who approved or inspect script files. Claude Code loads these extra claim and approval registrations from `hooks/pointers.json`, named in the plugin manifest, alongside `hooks/hooks.json`.
 
 ### Spawning a sub-agent registers a task
 

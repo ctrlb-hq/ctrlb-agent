@@ -49,12 +49,12 @@ class RunSettingsHooks(unittest.TestCase):
         self.thread.join()
         shutil.rmtree(self.top, ignore_errors=True)
 
-    def call(self, script, mode, args=None, cwd=None, source='startup'):
+    def call(self, script, mode, args=None, cwd=None, source='startup', tool='mcp__ctrlb__claim'):
         inp = copy.deepcopy(fixtures.load('hooks/claude.json')['session_start'])
         inp.update(cwd=str(cwd or self.top), transcript_path='', source=source,
                    hook_event_name='SessionStart' if mode == 'session-start' else 'PreToolUse')
         if args is not None:
-            inp.update(tool_name='mcp__ctrlb__claim', tool_input=args)
+            inp.update(tool_name=tool, tool_input=args)
         p, _ = fixtures.hook(mode, inp, self.env, script=script)
         self.assertEqual(p.returncode, 0, p.stderr)
         return fixtures.out_of(p)
@@ -90,6 +90,48 @@ class RunSettingsHooks(unittest.TestCase):
                     self.assertEqual(out.get('updatedInput'), dict(args, claim_commit=head))
         self.assertEqual((repo / 'plants.txt').read_text(), 'unfinished garden\n')
         self.assertEqual(subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True, timeout=5).strip(), head)
+
+    def test_done_next_adds_checkout_head(self):
+        repo, head = self.make_repo()
+        self.listing['tasks'] = [dict(name='watering', key='name:watering', held_by='gardener')]
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for extra in ({}, dict(results=[dict(kind='small_fact', check_value='ready')])):
+                args = dict(resource='watering', next=True, **extra)
+                expected = dict(args, claim_commit=head)
+                if extra:
+                    expected['results'] = [dict(kind='small_fact', check_value='ready', witnessed=False)]
+                with self.subTest(script=script, args=args):
+                    out = self.call(script, 'pre-tool', args, repo, tool='mcp__ctrlb__done')
+                    self.assertEqual(out.get('updatedInput'), expected)
+
+    def test_done_commit_only_for_next_in_git_results_run(self):
+        repo, _ = self.make_repo()
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            args = dict(resource='watering', next=True)
+            self.listing = dict(tasks=[], run=dict(settings=dict(results_in_git=True)))
+            self.assertEqual(self.call(script, 'pre-tool', args, tool='mcp__ctrlb__done'), {})
+            self.assertEqual(self.call(script, 'pre-tool', dict(resource='watering'), repo,
+                                       tool='mcp__ctrlb__done'), {})
+            for settings in (None, {}, dict(branch_rule='one branch'), dict(results_in_git=False)):
+                self.listing = dict(tasks=[], run=dict(settings=settings))
+                self.assertEqual(self.call(script, 'pre-tool', args, repo, tool='mcp__ctrlb__done'), {})
+            self.listing = dict(tasks=[])
+            self.assertEqual(self.call(script, 'pre-tool', args, repo, tool='mcp__ctrlb__done'), {})
+
+    def test_done_commit_survives_evidence_witness(self):
+        repo, head = self.make_repo()
+        inp = copy.deepcopy(fixtures.load('hooks/claude.json')['session_start'])
+        inp.update(tool_name='Bash', tool_input=dict(command='python3 -m unittest'),
+                   tool_response=dict(stdout='OK\n', stderr=''), hook_event_name='PostToolUse',
+                   cwd=str(repo), transcript_path='')
+        fixtures.hook('post-tool', inp, self.env)
+        args = dict(resource='watering', next=True,
+                    evidence=dict(command='python3 -m unittest', exit_code=0))
+        out = self.call(fixtures.HOOK, 'pre-tool', args, repo, tool='mcp__ctrlb__done')
+        self.assertEqual(out.get('updatedInput'), dict(args, claim_commit=head, witnessed=True))
+        args['evidence']['command'] = 'python3 -m unittest missing'
+        self.assertEqual(self.call(fixtures.HOOK, 'pre-tool', args, repo,
+                                   tool='mcp__ctrlb__done').get('permissionDecision'), 'deny')
 
     def test_no_settings_or_no_checkout_keeps_claim_unchanged(self):
         repo, _ = self.make_repo()

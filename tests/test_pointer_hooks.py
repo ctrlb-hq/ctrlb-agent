@@ -105,6 +105,25 @@ class PointerHooks(unittest.TestCase):
                     self.assertEqual(out.get('permissionDecision'), 'deny')
                     self.assertIn('terminal', out.get('permissionDecisionReason', ''))
 
+    def test_workflow_resolution_requires_a_person(self):
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for command in ('ctrlb workflow resolve garden watering --ok',
+                            'timeout 5s ctrlb workflow resolve garden watering --retry',
+                            'env CTRLB_RUN=garden /usr/bin/ctrlb workflow resolve garden watering --failed',
+                            'sh -c "ctrlb workflow resolve garden watering --ok"',
+                            'if ctrlb workflow resolve garden watering --ok; then true; fi',
+                            'env -u UNUSED ctrlb workflow resolve garden watering --ok',
+                            'echo "$(ctrlb workflow resolve garden watering --ok)"',
+                            'echo `ctrlb workflow resolve garden watering --ok`'):
+                with self.subTest(script=script, command=command):
+                    out = self.call(script, 'Bash', dict(command=command), mode='pre-approve')
+                    self.assertEqual(out.get('permissionDecision'), 'deny')
+                    self.assertIn('terminal', out.get('permissionDecisionReason', ''))
+            for command in ('ctrlb workflow status garden', 'ctrlb workflow start --plan garden --version 1',
+                            'ctrlb workflow cancel garden', "echo 'ctrlb workflow resolve garden watering --ok'"):
+                with self.subTest(script=script, command=command):
+                    self.assertEqual(self.call(script, 'Bash', dict(command=command), mode='pre-approve'), {})
+
     def test_done_refuses_unusable_helpers(self):
         args = dict(resource='watering', results=[dict(kind='file', place='schedule.json', witnessed=True)])
         for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
