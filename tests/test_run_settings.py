@@ -158,6 +158,61 @@ class RunSettingsHooks(unittest.TestCase):
             for args in (dict(resource='watering'), dict(resource='watering', takeover=True)):
                 self.assertEqual(self.call(script, 'pre-tool', args, repo), {})
 
+    def gated_claim_inputs(self, task_registration, receipt_registration):
+        receipt = dict(workspace='garden', run_id='garden-run', task='watering', round=1,
+                       needed_results=[dict(task='soil', key='name:soil', round=0,
+                                            results=[dict(kind='file', place='soil.json', check_value='abc', witnessed=True)])])
+        task = dict(name='watering', key='name:watering', round=1,
+                    pointer_gated=True, needed_results=receipt['needed_results'])
+        if task_registration is not None:
+            task['registration_row_id'] = task_registration
+        if receipt_registration is not None:
+            receipt['registration_row_id'] = receipt_registration
+        self.listing.update(workspace='garden', tasks=[task])
+        binary = self.top / 'ctrlb'
+        binary.write_text('#!' + sys.executable + '\nimport json\nprint(' + repr(json.dumps(receipt)) + ')\n')
+        binary.chmod(0o700)
+        self.env['CTRLB_BIN'] = str(binary)
+        return receipt
+
+    def test_gated_claim_preserves_registration_receipt_and_commit(self):
+        repo, head = self.make_repo()
+        receipt = self.gated_claim_inputs('garden-registration', 'garden-registration')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for flags in ({}, dict(takeover=True), dict(reopen=True)):
+                with self.subTest(script=script, flags=flags):
+                    args = dict(resource='watering', pointer_check={'workspace': 'caller-value'}, **flags)
+                    out = self.call(script, 'pre-tool', args, repo)
+                    self.assertEqual(out.get('permissionDecision'), 'allow')
+                    self.assertEqual(out.get('updatedInput'), dict(args, claim_commit=head, pointer_check=receipt))
+
+    def test_gated_claim_refuses_another_registration(self):
+        self.gated_claim_inputs('garden-registration', 'older-registration')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for flags in ({}, dict(takeover=True), dict(reopen=True)):
+                with self.subTest(script=script, flags=flags):
+                    out = self.call(script, 'pre-tool', dict(resource='watering', **flags))
+                    self.assertEqual(out.get('permissionDecision'), 'deny')
+                    self.assertNotIn('updatedInput', out)
+
+    def test_gated_claim_refuses_missing_registration(self):
+        self.gated_claim_inputs('garden-registration', None)
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for flags in ({}, dict(takeover=True), dict(reopen=True)):
+                with self.subTest(script=script, flags=flags):
+                    out = self.call(script, 'pre-tool', dict(resource='watering', **flags))
+                    self.assertEqual(out.get('permissionDecision'), 'deny')
+                    self.assertNotIn('updatedInput', out)
+
+    def test_gated_claim_refuses_unexpected_registration(self):
+        self.gated_claim_inputs(None, 'garden-registration')
+        for script in (fixtures.HOOK, fixtures.CODEX_HOOK):
+            for flags in ({}, dict(takeover=True), dict(reopen=True)):
+                with self.subTest(script=script, flags=flags):
+                    out = self.call(script, 'pre-tool', dict(resource='watering', **flags))
+                    self.assertEqual(out.get('permissionDecision'), 'deny')
+                    self.assertNotIn('updatedInput', out)
+
     def test_gated_claim_preserves_receipt_and_commit(self):
         repo, head = self.make_repo()
         receipt = dict(workspace='garden', run_id='garden-run', task='watering', round=1,

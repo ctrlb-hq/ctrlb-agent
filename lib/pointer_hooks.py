@@ -185,6 +185,8 @@ def prepare_claim(cfg, inp, run):
         receipt = _helper(['check', run, task['name']], inp.get('cwd'), time.monotonic() + 1.0)
         expected = dict(workspace=listing.get('workspace'), run_id=run, task=task['name'],
                         round=task.get('round'), needed_results=task.get('needed_results') or [])
+        if task.get('registration_row_id'):
+            expected['registration_row_id'] = task['registration_row_id']
         if not expected['workspace'] or not expected['round'] or receipt != expected:
             raise ValueError('helper returned a receipt for another task, round or pointer set')
         return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
