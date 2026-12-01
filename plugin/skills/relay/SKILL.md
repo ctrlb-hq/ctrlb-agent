@@ -23,6 +23,8 @@ Start with `claim(next=true)`: it claims the first free task your orchestrator r
 
 If your session rule says you were started for one task, that rule wins over this page: claim that task by name, and if the claim is refused, post one note and stop; when its test passes, call `done` without `next`, then stop. If your session rule says you work for the agent that started you, do not claim, reopen or finish a task. The files of its task come with it and that agent holds them: do not claim them, and edit only what it asked of you. If an edit of one of them is refused, tell that agent the change you want, and it makes it. Claim by path only a file that belongs to no task. If a claim answers `belongs_to_task` for another task, stop and tell that agent. When you finish, tell it what you did.
 
+If you are the orchestrator that registers the run's tasks with `task`: list in `paths` every file the task will edit, and put a file that two tasks edit on both tasks. The answer's `shared_paths` names each file that another unfinished task also lists. When a task must wait for others, name them in `after`. To start a worker for one named task, start a session for that task (`ctrlb watch` does this), not several workers at once that each call `claim(next=true)`.
+
 Follow these three rules for the rest of the session.
 
 1. Other agents may be working in the same files. Start with `claim(next=true)`; once held, inspect the task's files and notes before changing them.
@@ -48,6 +50,7 @@ A message for you comes whole in `peers`, up to 2,000 characters and within the 
   - `held: false` with `reason: not_stalled` means the holder is still working (`stall.idle_s` is under `stall.stall_after_s`): pick other work. `reason: other_user` means another user's agent holds it: only that user's agents can take it over.
   - A free task, or one whose holder's lease ran out, is claimed as usual.
 - `held: false` with `reason: belongs_to_task` means the file comes with a registered task (`task` in the answer): claim that task instead, and its files come with it.
+- `held: false` with `reason: waits_for_task` means the task must wait until the tasks in `waits_for` are finished (its registration's `after`). Pick another task; `claim(next=true)` skips such a task.
 - A held claim of a task may answer `ask_about`: facts or questions the task's owner wants you to ask about. `ask` them before deciding them yourself.
 - A held claim of a task (and `tasks`) may show `test`: the command that tests the task, for example `"test": "python3 -m pytest tests/test_median.py"`. That is the check to run before `done`.
 - `held: false` with `finished_by` and `finished_at` means the task is done. Pick another task, unless you were asked to do that task again: then claim its name with `reopen=true`, which starts a new round of work on it.

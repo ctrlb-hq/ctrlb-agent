@@ -239,6 +239,12 @@ Answer to a claim of a file that belongs to a registered task you do not hold:
 {"held": false, "resource": "src/median.py", "key": "path:src/median.py", "reason": "belongs_to_task", "task": "task 03 median", "held_by": "agent-b", "message": "src/median.py belongs to the task \"task 03 median\" (agent-b holds it): its files are held through the task. Claim \"task 03 median\" instead, and its files come with it"}
 ```
 
+Answer to a claim of a task whose registration names `after`, while one of those tasks is not finished: nothing is held. Pick another task; `claim(next=true)` skips it until they are finished.
+
+```json
+{"held": false, "resource": "task 04 report", "key": "name:task 04 report", "reason": "waits_for_task", "waits_for": ["task 03 median"], "free_tasks": [], "message": "task 04 report waits for task 03 median to be finished first. Pick something else. There is no free task in this run: post a note saying you have no task and stop"}
+```
+
 A held claim of a task whose registration lists `ask_about` answers them: `"ask_about": ["which date format the API returns"]`. Ask the task's owner about those before deciding them yourself.
 
 A held claim of a task whose registration names a test command answers it: `"test": "python3 -m pytest tests/test_median.py"`. Run it before you call `done`, and give it as the evidence's `command`.
@@ -399,10 +405,13 @@ For an orchestrator: register a task of the run, with the files that come with i
 | `paths` | Required. The task's files, at least one, at most 32. |
 | `ask_about` | Optional. The facts or questions whoever takes the task should ask you about (at most 16). `tasks` and a held claim of the task show them. |
 | `test` | Optional. The command that tests the task, for example `python3 -m pytest tests/test_median.py` (one line, at most 500 bytes). `tasks` and a held claim of the task show it, and its holder gives it as `done`'s evidence. Required when the workspace requires evidence (`evidenceRequired`): a task without one is then refused with `test_required`. |
+| `after` | Optional. Tasks of the run, already registered, that must be finished before this task is claimed (at most 16). Until they are, a claim of the task is refused with `reason: waits_for_task` and `waits_for` (the tasks not finished), and `claim(next=true)` skips it. A name the run did not register is refused with `unknown_task`; so are the task itself, an order that makes a cycle, and `after` in a workflow run, which takes its order from the approved plan. |
 | `cwd` | Your working directory, for absolute paths. |
 | `run_id`, `agent` | Required, or from the headers. |
 
-Answer: `{ok: true, run_id, agent, key, name, paths, ask_about?, test?}`. Registering a name again replaces its text, files, `ask_about` and `test`.
+Answer: `{ok: true, run_id, agent, key, name, paths, ask_about?, test?}`. Registering a name again replaces its text, files, `ask_about` and `test`. The answer also carries `after` when the registration names it, and `shared_paths: [{path, task}]` when another registered task that is not finished lists one of the same files; the task is registered either way.
+
+For an orchestrator: list in `paths` every file the task will edit, and put a file that two tasks edit on both tasks, so that a claim of the second is refused at its start, not in the middle of its work. Give the order with `after`. To start a worker for one named task, start a session for that task (`ctrlb watch` does this; see [Relay hooks](relay-hooks.md), "A session started for one task"), not several workers at once that each call `claim(next=true)`.
 
 ### tasks
 
@@ -412,7 +421,7 @@ The run's registered tasks and their state now.
 |---|---|
 | `run_id` | Optional, from the header. |
 
-Answer: `{tasks: [{name, key, text, paths, agent, ts, state, held_by?, finished_by?, round, ask_about?}]}`, and `test` when the task's registration names one. Each task may also carry `handed_off`, `handoff_text` and `handoff_by`, and the answer carries `free_tasks` and `idle_agents`. `free_tasks` counts the tasks nobody holds and nobody finished; `idle_agents` lists the agents whose last claim was refused with no free task left and that hold nothing. A spawner can read `free_tasks` before starting more agents. `handed_off` is `true` when the task's last holder handed it off openly (or its session ended holding it); `handoff_text` says what it did and what is left. `state` is `open`, `held` or `finished` in the task's current round; `ask_about` is what the task's owner wants its holder to ask about; `test` is the command that tests the task. A finished task with a `test` also carries `evidence_matches_test`: whether its done's command named that test. Each task also carries `evidence` (`{command, exit_code, summary}`, what the `done` that finished it says was checked) when it was finished with evidence, and `stalled`: `true` when it is held (or its holder's lease ran out) and not finished, and its holder wrote nothing on it and edited none of its files for the workspace's `stallAfterSeconds` (300 by default). Claim a stalled task you need with `takeover=true`; never wait in line on it. The run view counts them as `stalled_tasks`, and lists every stalled hold, bare files and slots too, in `detectors.stalled` (with `kind` and `resource`; `stalled_holds` is the total).
+Answer: `{tasks: [{name, key, text, paths, agent, ts, state, held_by?, finished_by?, round, ask_about?}]}`, and `test` when the task's registration names one. Each task may also carry `handed_off`, `handoff_text` and `handoff_by`, and the answer carries `free_tasks` and `idle_agents`. `free_tasks` counts the tasks nobody holds and nobody finished; `idle_agents` lists the agents whose last claim was refused with no free task left and that hold nothing. A spawner can read `free_tasks` before starting more agents. `handed_off` is `true` when the task's last holder handed it off openly (or its session ended holding it); `handoff_text` says what it did and what is left. `state` is `open`, `held` or `finished` in the task's current round; `ask_about` is what the task's owner wants its holder to ask about; `test` is the command that tests the task. A finished task with a `test` also carries `evidence_matches_test`: whether its done's command named that test. Each task also carries `evidence` (`{command, exit_code, summary}`, what the `done` that finished it says was checked) when it was finished with evidence, and `stalled`: `true` when it is held (or its holder's lease ran out) and not finished, and its holder wrote nothing on it and edited none of its files for the workspace's `stallAfterSeconds` (300 by default). Claim a stalled task you need with `takeover=true`; never wait in line on it. The run view counts them as `stalled_tasks`, and lists every stalled hold, bare files and slots too, in `detectors.stalled` (with `kind` and `resource`; `stalled_holds` is the total). A task whose registration names `after` carries it, and, while one of those tasks is not finished, `waits_for` with their names; `free_tasks` does not count it.
 
 ### history
 
