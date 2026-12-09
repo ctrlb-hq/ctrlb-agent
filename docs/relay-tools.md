@@ -334,6 +334,8 @@ Answer when you are not the holder: `{handed: false, resource, key, to, held_by?
 
 Ask a question you are blocked on and only another agent or the orchestrator can decide. Do not post a QUESTION note: a note cannot be answered, so nobody can tell whether it is still open.
 
+The [Relay hooks](relay-hooks.md#open-questions) surface open questions once per session to the addressed agent, or to the orchestrator when `to` is empty.
+
 | Argument | |
 |---|---|
 | `text` | Required. See [Message storage](#message-storage) for local and hosted limits. |

@@ -47,6 +47,7 @@ A hook "is in a relay run" as the session-end handoff decides it: `CTRLB_RUN` is
 | Started agent finds its parent (`session-start`) | SessionStart | 10 s | synchronous; the note inside 1.5 s | `POST .../posts` (one note, only when it joins its parent's run) | open: an error leaves the session as if no agent started it |
 | autoSlots claim (`pre-tool`) | PreToolUse, `Edit\|Write\|MultiEdit\|NotebookEdit` | 5 s | synchronous, the claim inside 1.5 s (alarm at 2 s) | `POST .../claims` `{resource: "slot:<path>", paths: [<path>]}` | open: deny only on a definite answer that another agent holds it |
 | autoSlots release (`post-tool`, `post-tool-failure`) | PostToolUse and PostToolUseFailure, edit tools | 5 s | synchronous, inside 1 s | `DELETE .../claims` `{resource: "slot:<path>"}` | the slot lapses (a slot's lease is two minutes) |
+| Open questions (`questions`) | PostToolUse, all tools, and Stop | 5 s | synchronous, inside 2 s | `GET .../peers?kind=question&open=true`, `GET .../tasks` for unaddressed questions | open: no context or continuation on error |
 | Model CLI time limit (`pre-bash`) | PreToolUse, `Bash` | 5 s | synchronous, local (alarm at 2 s) | none | open: a command it cannot read, or an error, lets the command run |
 | Session-end handoff (`session-end`) | SessionEnd | 10 s (the 1.5 s budget applies) | synchronous, 0.8 s | `POST .../handoffs` `{all: true, to: ""}` | nothing written |
 
@@ -90,6 +91,10 @@ SessionStart creates `scratchDir` (mode 0700) and the rule text names it: "Put h
 For an edit of a file `autoSlots` lists (matched by its path relative to `cwd`), in a relay run, the PreToolUse hook claims `slot:<path>` with the file (`paths: [<path>]`), so the agent spends no turn on it; CtrlB's `slot:` prefix is a valid key kind with a two-minute lease. The claim's token is kept like any claim's. When the answer is `held: false` with another agent as `held_by`, the edit is denied with `CtrlB Relay: REGISTRY.md is held by agent-b, try again in a moment.` The PostToolUse hook (and PostToolUseFailure, for an edit that failed) releases the slot when the hook holds it.
 
 Fail-open: a claim that errors or does not answer inside 1.5 s lets the edit go ahead, with no edit check, and a line in the hook log. A slow CtrlB must not stall every edit of a shared file; the cost is that two agents may write it at once while CtrlB is slow, which `Edit`'s own exact-match replacement mostly catches. Only a definite answer that another agent holds the slot denies.
+
+### Open questions
+
+In a Relay run, PostToolUse checks for open questions at most once every 20 seconds per agent after a successful read. The hook shows each question addressed to the agent, with its id, asker, the text from `peers`, and how to answer it. Unaddressed questions go to the author of the earliest visible task registration, or to the agent named by the run id when there are no such registrations. The hook skips questions the agent asked itself and shows each id once per session. Before the main session goes idle, Stop checks immediately and keeps the agent going once if it finds unseen questions. Set `CTRLB_OPEN_QUESTIONS=off` to disable both checks.
 
 ### An agent started from a shell joins its parent's run
 
@@ -138,9 +143,10 @@ The hook reads only the command text and calls nothing. It splits the command as
 | Hook | Codex |
 |---|---|
 | Spawn registers a task | No: Codex's hooks give no sub-agent spawn tool input to read (its PreToolUse hook is installed for `apply_patch` only). |
-| Artefacts | No: Codex has no hook after a tool call. |
+| Artefacts | Codex does not post artefacts. |
 | Record at session start and scratch directory | Yes: `codex/hook.py session-start` adds the same block (artefacts only from the record; Codex posts none). |
-| autoSlots | No: with no hook after a patch, a slot claimed before it could not be released after it. Codex agents claim `slot:REGISTRY.md` themselves (see [Relay tools](relay-tools.md#slots)). |
+| autoSlots | Codex agents claim `slot:REGISTRY.md` themselves (see [Relay tools](relay-tools.md#slots)). |
+| Open questions | Yes, on supported PostToolUse calls and the main session's Stop. |
 | Session-end handoff | Yes, with a fixed text. |
 | Started agent finds its parent | Yes, by process record (Codex has no environment file). A Codex session leaves its record for the agents it starts, and a Codex session started from another agent's shell finds that agent. |
 | spawnIdleMinutes | Yes: the watchdog reads the session's rollout file. |

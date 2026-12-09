@@ -182,6 +182,10 @@ class Seeker:
                         return self._answer(500, {'error': 'boom'})
                     if s == 'missing':
                         return self._answer(404, {'error': 'no route'})
+                    if route == 'peers' and 'kind=question' in (m.group(4) or ''):
+                        return self._answer(200, {'events': outer.state.get('question_events', [])})
+                    if route == 'tasks' and 'question_tasks' in outer.state:
+                        return self._answer(200, {'tasks': outer.state['question_tasks']})
                     return self._answer(*r8_answer(route, method, body, m.group(4) or '', s))
                 return self._answer(404, {'error': 'no route'})
 
@@ -2591,7 +2595,8 @@ def test_spawned_agents(seeker):
           'no Relay tasks are waiting' in before and 'claim(next=true)' not in before
           and 'claim(next=true)' in after and f'run id is {TSID}' in after, after[-300:])
     hooks_json = open(os.path.join(ROOT, 'plugin', 'hooks', 'hooks.json')).read()
-    post_groups = [re.compile(g['matcher']) for g in json.loads(hooks_json)['hooks']['PostToolUse']]
+    post_groups = [re.compile(g['matcher']) for g in json.loads(hooks_json)['hooks']['PostToolUse']
+                   if any(h['command'].endswith('hook.py" post-tool') for h in g['hooks'])]
     runs_after = lambda t: any(m.search(t) for m in post_groups)
     should = [p + n for p in ('mcp__ctrlb__', 'mcp__plugin_ctrlb-agent_ctrlb__')
               for n in ('post', 'claim', 'release', 'handoff', 'done', 'task', 'brief', 'ask', 'answer', 'contract')]
@@ -2866,11 +2871,12 @@ def test_codex_install():
     check('install: the key is never written; bearer_token_env_var names CTRLB_KEY', KEY not in first
           and 'bearer_token_env_var = "CTRLB_KEY"' in first and 'env_http_headers = { "X-CtrlB-Run" = "CTRLB_RUN", "X-CtrlB-Agent" = "CTRLB_AGENT" }' in first)
     hook_cmd = f'python3 -I \\"{os.path.realpath(CODEX_HOOK)}\\"'
-    want = {'SessionStart': 'session-start', 'SubagentStart': 'subagent-start', 'PreCompact': 'flush', 'SessionEnd': 'session-end',
-            'Stop': 'upload', 'SubagentStop': 'upload', 'PreToolUse': 'pre-tool'}
-    check('install: [[hooks.<Event>]] for the seven events, each calling codex/hook.py with its mode',
+    want = [('SessionStart', 'session-start'), ('SubagentStart', 'subagent-start'), ('PreCompact', 'flush'),
+            ('SessionEnd', 'session-end'), ('Stop', 'upload'), ('SubagentStop', 'upload'), ('PreToolUse', 'pre-tool'),
+            ('PostToolUse', 'questions'), ('Stop', 'questions')]
+    check('install: [[hooks.<Event>]] for all hook modes, including the question checks',
           all(f'[[hooks.{e}]]\n' in first and f'[[hooks.{e}.hooks]]\ntype = "command"\ncommand = "{hook_cmd} {m}"' in first
-              for e, m in want.items()))
+              for e, m in want))
     check('install: PreToolUse matcher apply_patch; Stop and SubagentStop async',
           '[[hooks.PreToolUse]]\nmatcher = "apply_patch"\n' in first and first.count('async = true') == 2)
     p = install(['--mcp-url', url], chome, dict(CTRLB_KEY=KEY))
@@ -3142,7 +3148,7 @@ def test_done_evidence(seeker):
     gone = tokens().get('path:src/panels/Plugin.tsx')
     check('post-tool: claim and release under the plugin tool names keep and drop the token', had == 'tok-10' and not gone, f'{had} {gone}')
     hk = load('../../plugin/hooks/hooks.json')['hooks']['PostToolUse']
-    check('hooks.json: a second PostToolUse group for Bash and the done tool', len(hk) == 3
+    check('hooks.json: a second PostToolUse group for Bash and the done tool', len(hk) == 4
           and hk[1].get('matcher') == 'Bash|mcp__ctrlb__done|mcp__plugin_ctrlb-agent_ctrlb__done'
           and hk[1]['hooks'][0]['command'].endswith('hook.py" post-tool'))
     skill = open(os.path.join(ROOT, 'plugin', 'skills', 'relay', 'SKILL.md')).read()
@@ -3287,6 +3293,83 @@ def test_round6_hooks(seeker):
     check('codex session-end: one open handoff of all holds in a relay run, exits 0',
           p.returncode == 0 and len(calls) == 1 and calls[0]['body'].get('all') is True and calls[0]['body'].get('to') == ''
           and 'Codex' in calls[0]['body'].get('text', ''), json.dumps(calls)[:300])
+
+
+def test_open_questions(seeker):
+    run, worker, lead = 'question-run', 'worker', 'lead'
+    home = os.path.join(WORK, 'home-questions')
+    shutil.rmtree(home, ignore_errors=True)
+    env = base_env(seeker.url, home, CTRLB_RUN=run, CTRLB_AGENT=worker)
+
+    def question(qid, to='', asker='peer', message='Can you review this?'):
+        return dict(kind='QUESTION', id=qid, agent=asker, to=to, text=message)
+
+    def invoke(event, agent=worker, harness=hook, active=False, **settings):
+        inp = dict(session_id=SID, hook_event_name=event, tool_name='Read', stop_hook_active=active)
+        p, _ = harness('questions', inp, dict(env, CTRLB_AGENT=agent, **settings))
+        return p.returncode, json.loads(p.stdout or '{}')
+
+    def context(out):
+        return out.get('hookSpecificOutput', {}).get('additionalContext', '')
+
+    def polls():
+        return [call['path'] for call in seeker.calls if 'kind=question' in call['path']]
+
+    original_state = dict(seeker.state)
+    saved_text = '  First line.\nSecond line with trailing space.  '
+    seeker.state.update(peers='ok', tasks='ok', question_tasks=[dict(agent=worker, ts=2), dict(agent=lead, ts=1)],
+                        question_events=[question('direct-id', worker, message=saved_text), question('open-id'),
+                                         question('own-id', worker, asker=worker), question('other-id', 'other'),
+                                         dict(question('closed-id', worker), answered={'agent': 'peer'})])
+    seeker.reset()
+    try:
+        _, first = invoke('PostToolUse')
+        shown = context(first)
+        check('questions: PostToolUse shows the addressed question and the exact server text',
+              first.get('hookSpecificOutput', {}).get('hookEventName') == 'PostToolUse'
+              and 'direct-id from peer' in shown and saved_text in shown and '`answer` tool and id `direct-id`' in shown
+              and len(polls()) == 1 and 'open=true' in polls()[0] and 'agent=worker' in polls()[0])
+        _, repeated = invoke('PostToolUse')
+        check('questions: another tool call within 20 seconds makes no request', not repeated and len(polls()) == 1)
+        with mock.patch.object(common, 'HOME', home):
+            common.RunState(run, worker, 'questions').change(lambda d: d.update(last_poll=d['last_poll'] - 20))
+        _, after_interval = invoke('PostToolUse')
+        check('questions: after 20 seconds it polls again and an already shown id stays hidden',
+              not after_interval and len(polls()) == 2)
+        _, lead_out = invoke('PostToolUse', lead, chook)
+        check('questions: only the first task registrar gets the unaddressed question, including in Codex',
+              'open-id' in context(lead_out) and 'open-id' not in shown and 'direct-id' not in context(lead_out))
+        check('questions: own, answered and other agents’ questions stay hidden',
+              all(qid not in shown for qid in ('own-id', 'other-id', 'closed-id')))
+
+        seeker.state['question_events'].append(question('stop-id', worker))
+        for harness, agent in ((hook, worker), (chook, 'codex-worker')):
+            if agent != worker:
+                seeker.state['question_events'].append(question('stop-id', agent))
+            code, stop = invoke('Stop', agent, harness)
+            _, second_stop = invoke('Stop', agent, harness)
+            _, active_stop = invoke('Stop', agent, harness, active=True)
+            check(f'questions: {harness.__name__} Stop continues for an unseen question once',
+                  code == 0 and stop.get('decision') == 'block' and 'stop-id' in stop.get('reason', '')
+                  and 'direct-id' not in stop['reason'] and not second_stop and not active_stop)
+
+        seeker.state['peers'] = 'error'
+        count = len(polls())
+        code, stop = invoke('Stop', 'fresh-worker')
+        check('questions: a server error lets Stop pass', code == 0 and not stop and len(polls()) == count + 1)
+        count = len(polls())
+        check('questions: the switch disables PostToolUse and Stop without polling',
+              all(invoke(event, CTRLB_OPEN_QUESTIONS='off') == (0, {}) for event in ('PostToolUse', 'Stop'))
+              and len(polls()) == count)
+    finally:
+        seeker.state.clear()
+        seeker.state.update(original_state)
+
+    hooks = load('../../plugin/hooks/hooks.json')['hooks']
+    check('hooks.json: the wildcard question hook and main Stop check are synchronous',
+          hooks['PostToolUse'][-1]['matcher'] == '*'
+          and all(any(h['command'].endswith('hook.py" questions') and not h.get('async') for h in group['hooks'])
+                  for group in (hooks['Stop'][0], hooks['PostToolUse'][-1])))
 
 
 def test_handoff_redaction(seeker):
@@ -5016,7 +5099,7 @@ def test_codex_install_hardening():
     words = [subprocess.run(['sh', '-c', "printf '%s' " + c[len('python3 -I '):].rsplit(' ', 1)[0]], cwd=run_dir,
                             capture_output=True, text=True, timeout=10).stdout for c in cmds]
     check('codex install: a checkout path with $(...), backquotes, quotes and a backslash is one shell word; nothing in it runs',
-          p.returncode == 0 and len(cmds) == 7 and not os.listdir(run_dir)
+          p.returncode == 0 and len(cmds) == 9 and not os.listdir(run_dir)
           and all(c.startswith('python3 -I ') for c in cmds)
           and all(w == os.path.realpath(os.path.join(odd, 'codex', 'hook.py')) for w in words),
           f'{os.listdir(run_dir)} {cmds[:1]} {p.stderr[-200:]}')
@@ -8662,6 +8745,7 @@ def main():
     run_test(test_takeover_wording)
     run_test(test_done_evidence, seeker)
     run_test(test_round6_hooks, seeker)
+    run_test(test_open_questions, seeker)
     run_test(test_handoff_redaction, seeker)
     run_test(test_round8_hooks, seeker)
     run_test(test_failure_safety, seeker)

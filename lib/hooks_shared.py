@@ -9,6 +9,7 @@ import re
 import shlex
 import time
 import common
+import relay_hooks
 from paths import PATH, edit_paths as normalise_edit_paths, key as resource_key
 from redact import redact
 
@@ -146,8 +147,31 @@ STALLED_HINT = ("If the holder has stopped, the hold shows as stalled (tasks lis
                 "takeover=true instead of waiting.")
 
 
-def context(event, text):
-    return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': redact(text)[0]}}
+def context(event, text, *, redact_text=True):
+    return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': redact(text)[0] if redact_text else text}}
+
+
+def questions_enabled(cfg, inp):
+    event = inp.get('hook_event_name')
+    return (not common.relay_off(cfg) and inp.get('session_id')
+            and os.environ.get('CTRLB_OPEN_QUESTIONS', '').strip().lower() not in ('0', 'false', 'off', 'no')
+            and (event == 'PostToolUse' or event == 'Stop' and not (inp.get('agent_id') or inp.get('stop_hook_active'))))
+
+
+def question_output(cfg, run, agent, sid, event):
+    if not run or not agent:
+        return None
+    try:
+        questions = relay_hooks.open_questions(cfg, run, agent, sid, stopping=event == 'Stop')
+    except Exception as e:
+        common.log(f'open questions: {type(e).__name__}')
+        return None
+    if not questions:
+        return None
+    text = '\n\n'.join(f"CtrlB Relay question {q['id']} from {q['agent']}:\n{q['text']}\n"
+                       f"Answer with the `answer` tool and id `{q['id']}`, or answer that you cannot."
+                       for q in questions)
+    return {'decision': 'block', 'reason': text} if event == 'Stop' else context(event, text, redact_text=False)
 
 
 def start_context(cfg, event, text):
