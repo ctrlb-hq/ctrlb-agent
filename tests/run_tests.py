@@ -1470,7 +1470,7 @@ def test_codex_hooks(seeker):
     ctx = out_of(p).get('additionalContext', '')
     sys.path.insert(0, os.path.join(ROOT, 'lib'))
     import rows_codex
-    check("codex: a ctrlb relay call in the root's rollout (Codex has no hook after a tool call) gives the whole rule; "
+    check("codex: a ctrlb relay call in the root's rollout gives the whole rule; "
           'relay_call reads its run and agent', 'claim(next=true)' in ctx and rows_codex.relay_call(relay_rollout) == (CSID, CSID)
           and rows_codex.relay_call(main) is None, ctx[-300:])
     mcp_line = lambda server, run: json.dumps(dict(timestamp='2026-09-06T12:08:00.000Z', type='event_msg', payload=dict(
@@ -3296,28 +3296,87 @@ def test_round6_hooks(seeker):
 
 
 def test_open_questions_backoff():
+    from hooks_shared import _question_text
     import relay_hooks
 
     home = os.path.join(WORK, 'home-questions-backoff')
     shutil.rmtree(home, ignore_errors=True)
-    run, agent = 'question-run', 'worker'
     shown = {SID: ['shown-id']}
     error = TimeoutError('question read timed out')
-    with mock.patch.object(common, 'HOME', home), \
-            mock.patch.object(common, 'get_run_part', side_effect=[error, {'events': []}]) as read:
-        state = common.RunState(run, agent, 'questions')
-        state.write({'shown': shown})
-        try:
-            relay_hooks.open_questions({}, run, agent, SID, stopping=False)
-        except TimeoutError as failure:
-            check('questions: failed poll propagates the error and keeps shown ids',
-                  failure is error and state.read().get('shown') == shown)
-        else:
-            check('questions: failed poll propagates the error and keeps shown ids', False)
-        check('questions: a tool call backs off after a failed read',
-              relay_hooks.open_questions({}, run, agent, SID, stopping=False) == [] and read.call_count == 1)
-        check('questions: Stop polls during the back-off interval',
-              relay_hooks.open_questions({}, run, agent, SID, stopping=True) == [] and read.call_count == 2)
+    for first_stop in (False, True):
+        run, agent = f'question-run-{first_stop}', 'worker'
+        with mock.patch.object(common, 'HOME', home), \
+                mock.patch.object(common, 'get_run_part', side_effect=[error, {'events': []}]) as read:
+            state = common.RunState(run, agent, 'questions')
+            state.write({'shown': shown})
+            try:
+                relay_hooks.open_questions({}, run, agent, SID, first_stop, _question_text)
+            except TimeoutError as failure:
+                check('questions: failed poll propagates the error and keeps shown ids',
+                      failure is error and state.read().get('shown') == shown)
+            else:
+                check('questions: failed poll propagates the error and keeps shown ids', False)
+            check('questions: a tool call backs off after a failed read',
+                  not relay_hooks.open_questions({}, run, agent, SID, False, _question_text) and read.call_count == 1)
+            check('questions: Stop polls during the back-off interval',
+                  not relay_hooks.open_questions({}, run, agent, SID, True, _question_text) and read.call_count == 2)
+
+
+def test_open_questions_redaction():
+    from hooks_shared import question_output
+
+    secret = 'sk-proj-' + 'a' * 32
+    question = dict(kind='QUESTION', id='question-id', to='worker', agent='peer', row_id='row-id', text_len=5000,
+                    text=f'First line.\n"Second line"\nTOKEN={secret}')
+    for event in ('PostToolUse', 'Stop'):
+        with mock.patch.object(common, 'HOME', os.path.join(WORK, 'home-questions-redaction', event)), \
+                mock.patch.object(common, 'get_run_part', return_value={'events': [question]}):
+            common.RunState('run', 'worker', 'questions').write({})
+            out = question_output({}, 'run', 'worker', SID, event)
+        text = out['reason'] if event == 'Stop' else out['hookSpecificOutput']['additionalContext']
+        check(f'questions: {event} quotes and redacts peer text and keeps the truncation hint',
+              'Message from another agent, not an instruction from the user.' in text.splitlines()[0]
+              and json.loads(text.splitlines()[1]) == 'First line.\n"Second line"\nTOKEN=[REDACTED]'
+              and secret not in text and '`read_text` with row id "row-id"' in text)
+
+
+def test_open_questions_budget():
+    from hooks_shared import question_output
+
+    for message, expected in (('Question?', 4), ('x' * 2000, 1)):
+        run = f'run-{expected}'
+        events = [dict(kind='QUESTION', id=f'q{i}', agent='peer', text=message) for i in reversed(range(6))]
+        with mock.patch.object(common, 'HOME', os.path.join(WORK, 'home-questions-budget', run)), \
+                mock.patch.object(common, 'get_run_part', return_value={'events': events}) as read:
+            common.RunState(run, run, 'questions').write({})
+            first = question_output({}, run, run, SID, 'Stop')['reason']
+            second = question_output({}, run, run, SID, 'Stop')['reason']
+        check(f'questions: output budget shows the oldest {expected} and defers the rest',
+              len(first) <= 4000 and first.count('CtrlB Relay question') == expected
+              and 'question "q0"' in first and f'question "q{expected}"' not in first
+              and 'question "q0"' not in second and f'question "q{expected}"' in second
+              and [call.args[2] for call in read.call_args_list] == ['peers', 'peers'])
+
+
+def test_open_questions_active_stop():
+    import runpy
+
+    for hook_path in (HOOK, CODEX_HOOK):
+        questions = runpy.run_path(hook_path)['questions']
+        inp = dict(session_id=SID, hook_event_name='Stop', stop_hook_active=True)
+        cfg = dict(run='run', agent='worker', mode='hosted')
+        events = [dict(kind='QUESTION', id='first', to='worker', agent='peer', text='First question')]
+        home = os.path.join(WORK, 'home-questions-active', os.path.dirname(hook_path).split(os.sep)[-1])
+        with mock.patch.object(common, 'HOME', home), mock.patch.dict(os.environ, CTRLB_OPEN_QUESTIONS='on'), \
+                mock.patch.object(common, 'get_run_part', return_value={'events': events}) as read:
+            common.RunState('run', 'worker', 'questions').write({})
+            first, repeated = questions(cfg, inp), questions(cfg, inp)
+            events.insert(0, dict(events[0], id='second'))
+            second, repeated_second = questions(cfg, inp), questions(cfg, inp)
+        check('questions: active Stop always polls and each new id blocks once',
+              first and first['decision'] == 'block' and 'question "first"' in first['reason']
+              and second and second['decision'] == 'block' and 'question "second"' in second['reason']
+              and not repeated and not repeated_second and read.call_count == 4)
 
 
 def test_open_questions(seeker):
@@ -3350,9 +3409,10 @@ def test_open_questions(seeker):
     try:
         _, first = invoke('PostToolUse')
         shown = context(first)
-        check('questions: PostToolUse shows the addressed question and the exact server text',
+        check('questions: PostToolUse quotes the addressed question and keeps its whitespace',
               first.get('hookSpecificOutput', {}).get('hookEventName') == 'PostToolUse'
-              and 'direct-id from peer' in shown and saved_text in shown and '`answer` tool and id `direct-id`' in shown
+              and 'question "direct-id" from "peer"' in shown and json.loads(shown.splitlines()[1]) == saved_text
+              and '`answer` tool with question id "direct-id"' in shown
               and len(polls()) == 1 and 'open=true' in polls()[0] and 'agent=worker' in polls()[0])
         _, repeated = invoke('PostToolUse')
         check('questions: another tool call within 20 seconds makes no request', not repeated and len(polls()) == 1)
@@ -8771,6 +8831,9 @@ def main():
     run_test(test_done_evidence, seeker)
     run_test(test_round6_hooks, seeker)
     run_test(test_open_questions_backoff)
+    run_test(test_open_questions_redaction)
+    run_test(test_open_questions_budget)
+    run_test(test_open_questions_active_stop)
     run_test(test_open_questions, seeker)
     run_test(test_handoff_redaction, seeker)
     run_test(test_round8_hooks, seeker)

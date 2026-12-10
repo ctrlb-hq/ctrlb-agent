@@ -178,9 +178,8 @@ RELAY_WRITE_TOOLS = ('post', 'claim', 'handoff', 'release', 'done', 'task', 'bri
 
 def relay_call(path):
     """(run_id, agent) of the last ctrlb relay tool call that writes to a run, from a Codex rollout's McpToolCall
-    items (server ctrlb), or None. Codex has no hook after a tool call, so this is how a Codex session is known to be in
-    a run. A rollout only grows: the part read is kept under <CTRLB_HOME>/spawn/rollouts (its offset, its inode and
-    the 64 bytes before the offset, so a replaced or rewritten file is read again from the start), and each call reads
+    items (server ctrlb), or None. A rollout only grows: the part read is kept under <CTRLB_HOME>/spawn/rollouts
+    (its offset, its inode and 64 preceding bytes, so a replaced or rewritten file is read from the start). Each call reads
     only what was added since the last one."""
     try:
         st = os.stat(path)

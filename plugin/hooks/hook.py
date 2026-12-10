@@ -6,7 +6,12 @@ reads only the command text, calls nothing and fails open. session-start also fi
 from its shell, if any, and leaves this session's marks for the agents it starts (lib/spawn.py). A session started for
 one task (CTRLB_LAUNCH, lib/launch.py) gets the one-task rule or the descendant rule, and post-tool writes its claim's
 result. docs/relay-hooks.md lists each hook's event, fields, output and time budget."""
-import json, os, signal, sys, time
+import os, sys
+if __name__ == '__main__' and sys.argv[1:2] == ['questions'] and (
+        os.environ.get('CTRLB_OPEN_QUESTIONS', '').strip().lower() in ('0', 'false', 'off', 'no')
+        or os.environ.get('CTRLB_MODE') == 'local' and not os.environ.get('CTRLB_RUN', '').strip()):
+    sys.exit(0)
+import json, signal, time
 sys.dont_write_bytecode = True
 _HERE = os.path.dirname(os.path.abspath(__file__))
 for _lib in (os.path.join(_HERE, '..', 'lib'), os.path.join(_HERE, '..', '..', 'lib')):

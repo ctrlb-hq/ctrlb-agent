@@ -40,6 +40,8 @@ RECORD_S = 3.0          # C: every read of the session-start block together
 QUESTION_S = 3
 QUESTION_ALARM_S = QUESTION_S + 0.5
 QUESTION_INTERVAL_S = 20
+QUESTION_MAX = 4
+QUESTION_CONTEXT_MAX = 4000
 ARTIFACT_POST_S = 10    # B: the detached post
 ARTIFACT_MAX = 32 * 1024
 BLOCK_MAX = 2000        # C: the context block, in bytes (under 2 KB)
@@ -69,16 +71,16 @@ def _orchestrator(cfg, run, timeout):
     registrations = [task for task in tasks if isinstance(task, dict) and task.get('agent')
                      and isinstance(task.get('ts'), int)]
     first = min(registrations, key=lambda task: (task['ts'], task['agent']), default=None)
-    return first['agent'] if first else run
+    return first['agent'] if first else ''
 
 
-def open_questions(cfg, run, agent, sid, stopping):
+def open_questions(cfg, run, agent, sid, stopping, render):
     state = common.RunState(run, agent, 'questions')
 
     def poll(record):
         now = time.monotonic()
         if not stopping and 0 <= now - record.get('last_poll', -QUESTION_INTERVAL_S) < QUESTION_INTERVAL_S:
-            return [], False
+            return '', False
         try:
             answer = common.get_run_part(cfg, run, 'peers', dict(agent=agent, kind='question', open='true', limit=500),
                                          timeout=QUESTION_S)
@@ -86,28 +88,35 @@ def open_questions(cfg, run, agent, sid, stopping):
             if not isinstance(events, list):
                 raise ValueError('invalid question list')
             shown = set(record.get('shown', {}).get(sid, []))
-            questions = [q for q in events if isinstance(q, dict) and q.get('kind') == 'QUESTION'
-                         and not q.get('answered') and q.get('agent') and q['agent'] != agent
+            questions = [q for q in reversed(events) if isinstance(q, dict) and q.get('kind') == 'QUESTION'
+                         and not q.get('answered') and isinstance(q.get('agent'), str) and q['agent'] not in ('', agent)
                          and isinstance(q.get('id'), str) and q['id'] and q['id'] not in shown
                          and isinstance(q.get('text'), str) and q.get('to') in (None, '', agent)]
-            orchestrator = ''
-            if any(not q.get('to') for q in questions):
+            orchestrator = run
+            if agent != run and any(not q.get('to') for q in questions):
                 remaining = QUESTION_S - (time.monotonic() - now)
                 if remaining <= 0:
                     raise TimeoutError('question check over budget')
                 orchestrator = _orchestrator(cfg, run, remaining)
+            blocks, size = [], 0
+            for question in questions:
+                if question['id'] in shown or not (question.get('to') or agent == orchestrator):
+                    continue
+                block = render(question)
+                size += len(block) + (2 if blocks else 0)
+                if size > QUESTION_CONTEXT_MAX:
+                    break
+                blocks.append(block)
+                shown.add(question['id'])
+                if len(blocks) == QUESTION_MAX:
+                    break
+            if blocks:
+                record.setdefault('shown', {})[sid] = sorted(shown)
+            return '\n\n'.join(blocks), True
         except Exception as error:
-            if not stopping:
-                record['last_poll'] = time.monotonic()
-            return error, not stopping
-        fresh = {}
-        for question in questions:
-            if question.get('to') or agent == orchestrator:
-                fresh.setdefault(question['id'], question)
-        if fresh:
-            record.setdefault('shown', {})[sid] = sorted(shown | fresh.keys())
-        record['last_poll'] = now
-        return list(fresh.values()), True
+            return error, True
+        finally:
+            record['last_poll'] = time.monotonic()
 
     # Hold exclusive access to the run state through the rate check, fetch and update of shown ids.
     result = state._locked(poll)

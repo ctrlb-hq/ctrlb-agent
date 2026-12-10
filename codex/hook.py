@@ -13,7 +13,12 @@ since Codex has no environment file). Codex gets no spawn registration, artefact
 A session started for one task (CTRLB_LAUNCH, lib/launch.py)
 gets the one-task rule or the descendant rule; its claim's result is read from its rollout at Stop, PreCompact and
 SessionEnd."""
-import json, os, signal, sys, time
+import os, sys
+if __name__ == '__main__' and sys.argv[1:2] == ['questions'] and (
+        os.environ.get('CTRLB_OPEN_QUESTIONS', '').strip().lower() in ('0', 'false', 'off', 'no')
+        or os.environ.get('CTRLB_MODE') == 'local' and not os.environ.get('CTRLB_RUN', '').strip()):
+    sys.exit(0)
+import json, signal, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))
 import common, launch, model_call_guard, relay_hooks, rows_codex, spawn  # noqa: E402
@@ -50,9 +55,8 @@ def session_end(cfg, inp, deadline=None):
 
 
 def launch_result(cfg, inp):
-    """The worker of a launch (lib/launch.py): its claim of the named task, read from its own rollout (Codex has no
-    hook after a tool call), as the result file. Nothing for a subagent thread, another session or no launch. Returns
-    the claim written, or None."""
+    """The worker's claim of its named task (lib/launch.py), read from its own rollout and written to the result file.
+    Nothing for a subagent thread, another session or no launch. Returns the claim written, or None."""
     info = launch.current()
     sid = inp.get('session_id') or ''
     transcript = inp.get('transcript_path') or ''
@@ -87,9 +91,8 @@ def upload(cfg, paths, budget, event, sid):
 
 def in_relay(cfg, run, agent, sid, transcript):
     """Whether a Codex session or thread is in a relay run: CTRLB_RUN set (or joined to its starter's run), or its root
-    session's rollout, or its own, shows a ctrlb relay tool call that writes to a run (Codex has no hook after a tool
-    call). A subagent thread that claimed files itself counts even when its root made no relay call. Its run stays its
-    own."""
+    session's rollout, or its own, shows a ctrlb relay tool call that writes to a run. A subagent thread that claimed
+    files itself counts even when its root made no relay call. Its run stays its own."""
     if relay_hooks.in_relay(cfg, run, agent, sid):
         return True
     try:
