@@ -104,7 +104,7 @@ What the other agents in the run have posted, claimed and released, newest first
 | `run_id`, `agent` | Optional, from the headers. `agent` identifies which messages are for you and fills `you` in the answer. |
 | `limit` | 40 by default, at most 500. |
 | `kind` | Only events of this kind, for example `question`, `handoff` or `brief`. |
-| `open` | `true`: only questions with no answer. `peers(kind="question", open=true)` is an orchestrator's inbox. |
+| `open` | `true`: only questions with no answer. |
 | `since` | Only events after this `ts` (µs): the `ts` of the newest event you have seen. |
 | `wait_s` | When no event matches yet, wait up to this many seconds (at most 55) for one instead of answering empty. `peers(kind="answer", since=<ts>, wait_s=30)` waits for your answer without a sleep loop. |
 
@@ -334,10 +334,14 @@ Answer when you are not the holder: `{handed: false, resource, key, to, held_by?
 
 Ask a question you are blocked on and only another agent or the orchestrator can decide. Do not post a QUESTION note: a note cannot be answered, so nobody can tell whether it is still open.
 
+The Relay hooks show a named question only to that agent, once per session. Without `to`, they show it once to each agent of the run except the asker. The first answer closes the question, so later checks skip it. [Relay hooks](relay-hooks.md#open-questions)
+
+One hook read returns the newest 500 open questions of the run. An answer closes a question, so the window moves as questions are answered.
+
 | Argument | |
 |---|---|
 | `text` | Required. See [Message storage](#message-storage) for local and hosted limits. |
-| `to` | The agent id to ask. Leave it out to ask anyone (the orchestrator). |
+| `to` | The agent id to ask. Leave it out to ask all agents in the run. |
 | `run_id`, `agent` | Required, or from the headers. |
 
 Answer: `{id, run_id, agent, row_id, text_len, kept, whole, ref?, truncated?, note?}`. The question stays open until someone calls `answer` with that id.

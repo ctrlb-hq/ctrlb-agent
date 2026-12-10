@@ -165,8 +165,7 @@ def find_parent(me, sid, env=None):
 
 def _codex_relay(parent, codex_transcript=''):
     """The parent, marked as in a relay run when it is a Codex session whose rollout shows a ctrlb relay tool call that
-    writes to a run (Codex has no hook after a tool call; a Claude Code parent's call is in its SessionRecord). Its run
-    stays its own: a session works in the run it started with."""
+    writes to a run. A Claude Code parent's call is in its SessionRecord. A session works in the run it started with."""
     if not parent['relay'] and codex_transcript:
         import rows_codex
         if rows_codex.relay_call(codex_transcript):

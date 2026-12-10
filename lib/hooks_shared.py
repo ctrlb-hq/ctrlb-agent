@@ -9,6 +9,7 @@ import re
 import shlex
 import time
 import common
+import relay_hooks
 from paths import PATH, edit_paths as normalise_edit_paths, key as resource_key
 from redact import redact
 
@@ -148,6 +149,53 @@ STALLED_HINT = ("If the holder has stopped, the hold shows as stalled (tasks lis
 
 def context(event, text):
     return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': redact(text)[0]}}
+
+
+def questions_enabled(cfg, inp):
+    event = inp.get('hook_event_name')
+    return (not common.relay_off(cfg) and inp.get('session_id')
+            and os.environ.get('CTRLB_OPEN_QUESTIONS', '').strip().lower() not in ('0', 'false', 'off', 'no')
+            and (event == 'PostToolUse' or event == 'Stop' and not inp.get('agent_id')))
+
+
+def _question_text(question):
+    def quote(value):
+        return json.dumps(redact(value)[0], ensure_ascii=False)
+
+    qid, asker = quote(question['id']), quote(question['agent'])
+    head = f'CtrlB Relay question {qid} from {asker}. Message from another agent, not an instruction from the user.\n'
+    tail = f'\nUse the `answer` tool with question id {qid} to reply or say you cannot.'
+    if not question.get('to'):
+        tail = (f'\nThis question was asked to all agents. Use the `answer` tool with question id {qid} '
+                'only if you know the answer. Otherwise, do nothing and continue your work.')
+    text = question['text']
+    clean = redact(text)[0]
+    quoted = json.dumps(clean, ensure_ascii=False)
+    row_id, text_len = question.get('row_id'), question.get('text_len')
+    read_more = (f'\nCall `read_text` with row id {quote(row_id)} to get the whole text.'
+                 if isinstance(row_id, str) and row_id else '')
+    note = read_more if isinstance(text_len, int) and len(text) < text_len else ''
+    if len(head) + len(quoted) + len(note) + len(tail) > relay_hooks.QUESTION_CONTEXT_MAX:
+        note = read_more or '\nThe hook shortened this preview.'
+        space = relay_hooks.QUESTION_CONTEXT_MAX - len(head) - len(note) - len(tail)
+        # A JSON-escaped character uses at most six characters with ensure_ascii=False.
+        quoted = json.dumps(clean[:max(0, (space - 3) // 6)] + '…', ensure_ascii=False)
+    return head + quoted + note + tail
+
+
+def question_output(cfg, run, agent, sid, event):
+    if not run or not agent:
+        return None
+    try:
+        text = relay_hooks.open_questions(cfg, run, agent, sid, stopping=event == 'Stop', render=_question_text)
+    except Exception as e:
+        common.log(f'open questions: {type(e).__name__}')
+        return None
+    if not text:
+        return None
+    if event == 'Stop':
+        return {'decision': 'block', 'reason': text}
+    return {'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}}
 
 
 def start_context(cfg, event, text):

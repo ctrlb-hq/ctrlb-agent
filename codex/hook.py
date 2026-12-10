@@ -1,28 +1,33 @@
-"""Every ctrlb-agent hook for Codex. Usage: hook.py <session-start|subagent-start|flush|upload|session-end|pre-tool|pre-bash>, with the
+"""Every ctrlb-agent hook for Codex. Usage: hook.py <session-start|subagent-start|flush|upload|session-end|pre-tool|pre-bash|questions>, with the
 hook's JSON on stdin (Codex 0.166: session_id, transcript_path, cwd, hook_event_name; agent_id and
 agent_transcript_path on subagent events and on tool calls inside a subagent; tool_name and tool_input on PreToolUse).
 codex/install.py writes the [[hooks.*]] tables that call it. Output shapes are Claude Code's, which Codex accepts:
 hookSpecificOutput.additionalContext, and on PreToolUse permissionDecision "deny" with a permissionDecisionReason.
 
-A hook never fails or blocks a session: every error goes to ~/.ctrlb/hooks.log and the hook exits 0. pre-tool fails
+A hook never fails a session: every error goes to ~/.ctrlb/hooks.log and the hook exits 0. pre-tool fails
 open (no output) on any error and gives up after two seconds.
 
 As described in docs/relay-hooks.md, session-start creates the run's scratch directory and, in a relay run (CTRLB_RUN), adds
 the record block, and a session started from another agent's shell finds that agent (lib/spawn.py: a process record,
-since Codex has no environment file). Codex gets no spawn registration, no artefact posting and
-no autoSlots: its hooks have no sub-agent tool input to read and no hook after a tool call, so a slot
-claimed before a patch could not be released after it. A session started for one task (CTRLB_LAUNCH, lib/launch.py)
+since Codex has no environment file). Codex gets no spawn registration, artefact posting or autoSlots.
+A session started for one task (CTRLB_LAUNCH, lib/launch.py)
 gets the one-task rule or the descendant rule; its claim's result is read from its rollout at Stop, PreCompact and
 SessionEnd."""
-import json, os, signal, sys, time
+import os, sys
+if __name__ == '__main__' and sys.argv[1:2] == ['questions'] and (
+        os.environ.get('CTRLB_OPEN_QUESTIONS', '').strip().lower() in ('0', 'false', 'off', 'no')
+        or os.environ.get('CTRLB_MODE') == 'local' and not os.environ.get('CTRLB_RUN', '').strip()):
+    sys.exit(0)
+import json, signal, time
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'lib'))
 import common, launch, model_call_guard, relay_hooks, rows_codex, spawn  # noqa: E402
-from hooks_shared import CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text, decide, starters, _deny  # noqa: E402
+from hooks_shared import (CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text,  # noqa: E402
+                          decide, starters, questions_enabled, question_output, _deny)
 
 SYNC_S, ASYNC_S = 5, 90
 HANDOFF_S = 0.8
-# Codex has no hook after a tool call, so the hook keeps no record of edits or tests: its open handoff says so.
+# The Codex hook keeps no record of edits or tests: its open handoff says so.
 CODEX_HANDOFF_TEXT = 'Session ended (Codex: the hook keeps no record of edits or tests; read the task\'s files and notes).'
 
 
@@ -50,9 +55,8 @@ def session_end(cfg, inp, deadline=None):
 
 
 def launch_result(cfg, inp):
-    """The worker of a launch (lib/launch.py): its claim of the named task, read from its own rollout (Codex has no
-    hook after a tool call), as the result file. Nothing for a subagent thread, another session or no launch. Returns
-    the claim written, or None."""
+    """The worker's claim of its named task (lib/launch.py), read from its own rollout and written to the result file.
+    Nothing for a subagent thread, another session or no launch. Returns the claim written, or None."""
     info = launch.current()
     sid = inp.get('session_id') or ''
     transcript = inp.get('transcript_path') or ''
@@ -87,9 +91,8 @@ def upload(cfg, paths, budget, event, sid):
 
 def in_relay(cfg, run, agent, sid, transcript):
     """Whether a Codex session or thread is in a relay run: CTRLB_RUN set (or joined to its starter's run), or its root
-    session's rollout, or its own, shows a ctrlb relay tool call that writes to a run (Codex has no hook after a tool
-    call). A subagent thread that claimed files itself counts even when its root made no relay call. Its run stays its
-    own."""
+    session's rollout, or its own, shows a ctrlb relay tool call that writes to a run. A subagent thread that claimed
+    files itself counts even when its root made no relay call. Its run stays its own."""
     if relay_hooks.in_relay(cfg, run, agent, sid):
         return True
     try:
@@ -154,15 +157,33 @@ def pre_bash(cfg, inp):
     return None
 
 
+def questions(cfg, inp):
+    if not questions_enabled(cfg, inp):
+        return None
+    sid = inp['session_id']
+    transcript = inp.get('transcript_path')
+    run, parent = session_run(cfg, sid, transcript)
+    event = inp['hook_event_name']
+    if event == 'Stop' and parent:
+        return None
+    sub = inp.get('agent_id') or ''
+    agent = rows_codex.agent_for(cfg, sub, sid) if sub else rows_codex.agent_for(cfg, sid, parent)
+    tool = inp.get('tool_name') or ''
+    if (tool.startswith('mcp__ctrlb__') and tool[len('mcp__ctrlb__'):] in rows_codex.RELAY_WRITE_TOOLS
+            or in_relay(cfg, run, agent, sid, inp.get('agent_transcript_path') or transcript)):
+        return question_output(cfg, run, agent, sid, event)
+    return None
+
+
 def _alarm(*_):
-    raise TimeoutError(f'pre-tool over {CHECK_S}s')
+    raise TimeoutError(f'hook over {CHECK_S}s')
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
-    if mode in ('pre-tool', 'pre-bash'):
+    if mode in ('pre-tool', 'pre-bash', 'questions'):
         signal.signal(signal.SIGALRM, _alarm)
-        signal.setitimer(signal.ITIMER_REAL, CHECK_S)
+        signal.setitimer(signal.ITIMER_REAL, relay_hooks.QUESTION_ALARM_S if mode == 'questions' else CHECK_S)
     try:
         inp = json.load(sys.stdin)
     except Exception:
@@ -249,6 +270,8 @@ def main():
         except Exception as e:
             common.log(f"codex launch result: {type(e).__name__}: {str(e)[:200]}")
         upload(cfg, [inp.get('agent_transcript_path') or inp.get('transcript_path')], ASYNC_S, event, sid)
+    elif mode == 'questions':
+        out = questions(cfg, inp)
     elif mode == 'pre-tool':
         try:
             out = pre_tool(cfg, inp)

@@ -1,12 +1,17 @@
 """Every ctrlb-agent hook for Claude Code. Usage: hook.py <session-start|subagent-start|flush|upload|session-end|pre-tool|
-pre-agent|pre-bash|post-tool|post-tool-failure>, with the hook's JSON on stdin. A hook never fails or blocks a session: every error goes to
+pre-agent|pre-bash|post-tool|post-tool-failure|questions>, with the hook's JSON on stdin. A hook never fails a session: every error goes to
 ~/.ctrlb/hooks.log and the hook exits 0. pre-tool fails open (no output) on any error and gives up after two seconds;
 pre-agent (a sub-agent spawn registers a task) never prints anything and gives up after three. pre-bash (guardModelCalls)
 reads only the command text, calls nothing and fails open. session-start also finds the agent that started this session
 from its shell, if any, and leaves this session's marks for the agents it starts (lib/spawn.py). A session started for
 one task (CTRLB_LAUNCH, lib/launch.py) gets the one-task rule or the descendant rule, and post-tool writes its claim's
 result. docs/relay-hooks.md lists each hook's event, fields, output and time budget."""
-import json, os, signal, sys, time
+import os, sys
+if __name__ == '__main__' and sys.argv[1:2] == ['questions'] and (
+        os.environ.get('CTRLB_OPEN_QUESTIONS', '').strip().lower() in ('0', 'false', 'off', 'no')
+        or os.environ.get('CTRLB_MODE') == 'local' and not os.environ.get('CTRLB_RUN', '').strip()):
+    sys.exit(0)
+import json, signal, time
 sys.dont_write_bytecode = True
 _HERE = os.path.dirname(os.path.abspath(__file__))
 for _lib in (os.path.join(_HERE, '..', 'lib'), os.path.join(_HERE, '..', '..', 'lib')):
@@ -19,7 +24,7 @@ if __name__ == '__main__' and sys.argv[1:2] == ['pre-bash'] and model_call_guard
 import common, launch, relay_hooks, rows_claude, spawn  # noqa: E402
 from hooks_shared import (CHECK_S, RECALL, SUBAGENT, RELAY, relay_text, launch_text, start_context, spawned_text, decide, starters, record_tokens, _tool_answer, _tool_error,  # noqa: E402
                           bash_result, evidence_hint, is_test_command, record_test, record_bash, record_edit, record_note,
-                          mark_relay, handoff_text, witness, _deny)
+                          mark_relay, handoff_text, witness, questions_enabled, question_output, _deny)
 from paths import edit_paths as normalise_edit_paths  # noqa: E402
 
 SYNC_S, ASYNC_S = 5, 90
@@ -29,6 +34,7 @@ HANDOFF_S = 0.8
 DONE_TOOLS = ('mcp__ctrlb__done', 'mcp__plugin_ctrlb-agent_ctrlb__done')
 # The CtrlB server's tool names: a server added by hand (mcp__ctrlb__<tool>) or the plugin's (mcp__plugin_ctrlb-agent_ctrlb__<tool>).
 CTRLB_TOOL_PREFIXES = ('mcp__ctrlb__', 'mcp__plugin_ctrlb-agent_ctrlb__')
+RELAY_WRITE_TOOLS = ('post', 'claim', 'handoff', 'release', 'done', 'task', 'brief', 'ask', 'answer', 'contract')
 AGENT_TOOLS = ('Agent', 'Task')         # the sub-agent tool (Task is its earlier name)
 AGENT_ALARM_S = relay_hooks.REGISTER_S + 0.5
 
@@ -184,7 +190,7 @@ def post_tool(cfg, inp):
                     common.log(f"artifact: {type(e).__name__}: {str(e)[:200]}")
         return None
     name = _ctrlb_tool(tool)       # another MCP server's post or claim is not a CtrlB call
-    if name not in ('post', 'claim', 'handoff', 'release', 'done', 'task', 'brief', 'ask', 'answer', 'contract'):
+    if name not in RELAY_WRITE_TOOLS:
         return None
     mark_relay(own_run, own_agent, sid)      # in a relay run from now on: whole rule, handoff, agents it starts join
     if name == 'post':
@@ -216,15 +222,25 @@ def _ctrlb_tool(tool):
     return ''
 
 
+def questions(cfg, inp):
+    if not questions_enabled(cfg, inp):
+        return None
+    run, agent, sid = _who(cfg, inp)
+    if (_ctrlb_tool(inp.get('tool_name') or '') in RELAY_WRITE_TOOLS or relay_hooks.in_relay(cfg, run, agent, sid)):
+        return question_output(cfg, run, agent, sid, inp['hook_event_name'])
+    return None
+
+
 def _alarm(*_):
     raise TimeoutError('hook over its budget')
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
-    if mode in ('pre-tool', 'pre-agent', 'pre-bash'):
+    if mode in ('pre-tool', 'pre-agent', 'pre-bash', 'questions'):
         signal.signal(signal.SIGALRM, _alarm)
-        signal.setitimer(signal.ITIMER_REAL, AGENT_ALARM_S if mode == 'pre-agent' else CHECK_S)
+        budget = {'pre-agent': AGENT_ALARM_S, 'questions': relay_hooks.QUESTION_ALARM_S}.get(mode, CHECK_S)
+        signal.setitimer(signal.ITIMER_REAL, budget)
     try:
         inp = json.load(sys.stdin)
     except Exception:
@@ -286,6 +302,8 @@ def main():
         upload(cfg, inp, max(0, deadline - time.monotonic()))
     elif mode == 'upload':
         upload(cfg, inp, ASYNC_S)
+    elif mode == 'questions':
+        out = questions(cfg, inp)
     elif mode in ('post-tool', 'post-tool-failure'):
         try:
             out = post_tool(cfg, inp)
