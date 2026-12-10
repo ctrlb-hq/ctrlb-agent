@@ -47,7 +47,7 @@ A hook "is in a relay run" as the session-end handoff decides it: `CTRLB_RUN` is
 | Started agent finds its parent (`session-start`) | SessionStart | 10 s | synchronous; the note inside 1.5 s | `POST .../posts` (one note, only when it joins its parent's run) | open: an error leaves the session as if no agent started it |
 | autoSlots claim (`pre-tool`) | PreToolUse, `Edit\|Write\|MultiEdit\|NotebookEdit` | 5 s | synchronous, the claim inside 1.5 s (alarm at 2 s) | `POST .../claims` `{resource: "slot:<path>", paths: [<path>]}` | open: deny only on a definite answer that another agent holds it |
 | autoSlots release (`post-tool`, `post-tool-failure`) | PostToolUse and PostToolUseFailure, edit tools | 5 s | synchronous, inside 1 s | `DELETE .../claims` `{resource: "slot:<path>"}` | the slot lapses (a slot's lease is two minutes) |
-| Open questions (`questions`) | PostToolUse, all tools, and Stop | 5 s | synchronous, 3 s shared by both reads (alarm at 3.5 s) | `GET .../peers?kind=question&open=true`, `GET .../tasks` for unaddressed questions when the agent id differs from the run id | open: no context or continuation on error |
+| Open questions (`questions`) | PostToolUse, all tools, and Stop | 5 s | synchronous, 3 s for one read (alarm at 3.5 s) | `GET .../peers?kind=question&open=true` | open: no context or continuation on error |
 | Model CLI time limit (`pre-bash`) | PreToolUse, `Bash` | 5 s | synchronous, local (alarm at 2 s) | none | open: a command it cannot read, or an error, lets the command run |
 | Session-end handoff (`session-end`) | SessionEnd | 10 s (the 1.5 s budget applies) | synchronous, 0.8 s | `POST .../handoffs` `{all: true, to: ""}` | nothing written |
 
@@ -94,10 +94,11 @@ Fail-open: a claim that errors or does not answer inside 1.5 s lets the edit go 
 
 ### Open questions
 
-In a Relay run, PostToolUse checks for open questions at most once every 20 seconds per agent, even after a failed read. The hook shows up to four questions and 4,000 characters per check, oldest first within the returned batch. It skips questions the agent asked itself and shows each id once per session. The main session's Stop always checks and can continue the turn for unseen ids. Set `CTRLB_OPEN_QUESTIONS=off` to disable both checks.
+In a Relay run, PostToolUse checks for open questions at most once every 20 seconds per agent, even after a failed read. The hook shows up to four questions and 4,000 characters per check, oldest first within the returned batch. The main session's Stop always checks and can continue the turn for unseen ids. Set `CTRLB_OPEN_QUESTIONS=off` to disable both checks.
 
-For unaddressed questions, the hook accepts an agent whose id matches the run id. Other agents qualify only if they authored the earliest visible task.
-A lead with a different id and no qualifying task needs questions addressed to that agent.
+A question with `to` set goes only to the named agent, once per session. With `to` empty, the hook shows it once to each agent of the run. The hook always skips the asker. The first answer closes the question, so later checks skip it.
+
+One read returns the newest 500 open questions of the run. An answer closes a question, so the window moves as questions are answered.
 
 ### An agent started from a shell joins its parent's run
 

@@ -184,8 +184,6 @@ class Seeker:
                         return self._answer(404, {'error': 'no route'})
                     if route == 'peers' and 'kind=question' in (m.group(4) or ''):
                         return self._answer(200, {'events': outer.state.get('question_events', [])})
-                    if route == 'tasks' and 'question_tasks' in outer.state:
-                        return self._answer(200, {'tasks': outer.state['question_tasks']})
                     return self._answer(*r8_answer(route, method, body, m.group(4) or '', s))
                 return self._answer(404, {'error': 'no route'})
 
@@ -3379,8 +3377,41 @@ def test_open_questions_active_stop():
               and not repeated and not repeated_second and read.call_count == 4)
 
 
+def test_unnamed_question():
+    from hooks_shared import question_output
+
+    question = dict(kind='QUESTION', id='open-id', agent='asker', to='', text='Can you review this?')
+    home = clean(os.path.join(WORK, 'home-unnamed-question'))
+    with mock.patch.object(common, 'HOME', home), \
+            mock.patch.object(common, 'get_run_part', return_value={'events': [question]}) as read:
+        for agent in ('worker-a', 'worker-b'):
+            first = question_output({}, 'run', agent, SID, 'Stop')
+            repeated = question_output({}, 'run', agent, SID, 'Stop')
+            new_session = question_output({}, 'run', agent, CSID, 'Stop')
+            text = (first or {}).get('reason', '')
+            check(f'questions: {agent} sees the unnamed question once across sessions',
+                  'question "open-id"' in text and 'asked to all agents' in text
+                  and '`answer` tool with question id "open-id" only if you know the answer' in text
+                  and 'do nothing and continue your work' in text and not repeated and not new_session)
+        check('questions: the asker never sees the unnamed question',
+              not question_output({}, 'run', 'asker', SID, 'Stop'))
+    check('questions: each check reads peers once', [call.args[2] for call in read.call_args_list] == ['peers'] * 7)
+
+
+def test_answered_question():
+    from hooks_shared import question_output
+
+    closed = dict(kind='QUESTION', id='closed-id', agent='asker', text='Can you review this?', answered={'agent': 'peer'})
+    home = clean(os.path.join(WORK, 'home-answered-question'))
+    with mock.patch.object(common, 'HOME', home), \
+            mock.patch.object(common, 'get_run_part', return_value={'events': [closed]}) as read:
+        out = question_output({}, 'run', 'worker', SID, 'Stop')
+    check('questions: the hook asks for only open questions and skips any answered question',
+          not out and read.call_count == 1 and read.call_args.args[3]['open'] == 'true')
+
+
 def test_open_questions(seeker):
-    run, worker, lead = 'question-run', 'worker', 'lead'
+    run, worker = 'question-run', 'worker'
     home = os.path.join(WORK, 'home-questions')
     shutil.rmtree(home, ignore_errors=True)
     env = base_env(seeker.url, home, CTRLB_RUN=run, CTRLB_AGENT=worker)
@@ -3401,8 +3432,8 @@ def test_open_questions(seeker):
 
     original_state = dict(seeker.state)
     saved_text = '  First line.\nSecond line with trailing space.  '
-    seeker.state.update(peers='ok', tasks='ok', question_tasks=[dict(agent=worker, ts=2), dict(agent=lead, ts=1)],
-                        question_events=[question('direct-id', worker, message=saved_text), question('open-id'),
+    seeker.state.update(peers='ok',
+                        question_events=[question('direct-id', worker, message=saved_text),
                                          question('own-id', worker, asker=worker), question('other-id', 'other'),
                                          dict(question('closed-id', worker), answered={'agent': 'peer'})])
     seeker.reset()
@@ -3421,9 +3452,6 @@ def test_open_questions(seeker):
         _, after_interval = invoke('PostToolUse')
         check('questions: after 20 seconds it polls again and an already shown id stays hidden',
               not after_interval and len(polls()) == 2)
-        _, lead_out = invoke('PostToolUse', lead, chook)
-        check('questions: only the first task registrar gets the unaddressed question, including in Codex',
-              'open-id' in context(lead_out) and 'open-id' not in shown and 'direct-id' not in context(lead_out))
         check('questions: own, answered and other agents’ questions stay hidden',
               all(qid not in shown for qid in ('own-id', 'other-id', 'closed-id')))
 
@@ -8834,6 +8862,8 @@ def main():
     run_test(test_open_questions_redaction)
     run_test(test_open_questions_budget)
     run_test(test_open_questions_active_stop)
+    run_test(test_unnamed_question)
+    run_test(test_answered_question)
     run_test(test_open_questions, seeker)
     run_test(test_handoff_redaction, seeker)
     run_test(test_round8_hooks, seeker)

@@ -37,8 +37,8 @@ REGISTER_S = 2.5        # A: the task and contract writes together (the hook's a
 SLOT_S = 1.5            # E: the slot claim, inside pre-tool's two-second alarm
 RELEASE_S = 1.0         # E: the slot release, synchronous in post-tool
 RECORD_S = 3.0          # C: every read of the session-start block together
-QUESTION_S = 3
-QUESTION_ALARM_S = QUESTION_S + 0.5
+QUESTION_READ_S = 3
+QUESTION_ALARM_S = QUESTION_READ_S + 0.5
 QUESTION_INTERVAL_S = 20
 QUESTION_MAX = 4
 QUESTION_CONTEXT_MAX = 4000
@@ -63,17 +63,6 @@ def in_relay(cfg, run, agent, sid):
         return False
 
 
-def _orchestrator(cfg, run, timeout):
-    answer = common.get_run_part(cfg, run, 'tasks', timeout=timeout)
-    tasks = answer.get('tasks') if isinstance(answer, dict) else None
-    if not isinstance(tasks, list):
-        raise ValueError('invalid task list')
-    registrations = [task for task in tasks if isinstance(task, dict) and task.get('agent')
-                     and isinstance(task.get('ts'), int)]
-    first = min(registrations, key=lambda task: (task['ts'], task['agent']), default=None)
-    return first['agent'] if first else ''
-
-
 def open_questions(cfg, run, agent, sid, stopping, render):
     state = common.RunState(run, agent, 'questions')
 
@@ -83,35 +72,34 @@ def open_questions(cfg, run, agent, sid, stopping, render):
             return '', False
         try:
             answer = common.get_run_part(cfg, run, 'peers', dict(agent=agent, kind='question', open='true', limit=500),
-                                         timeout=QUESTION_S)
+                                         timeout=QUESTION_READ_S)
             events = answer.get('events') if isinstance(answer, dict) else None
             if not isinstance(events, list):
                 raise ValueError('invalid question list')
-            shown = set(record.get('shown', {}).get(sid, []))
+            shown_by_session = record.get('shown', {})
+            shown = set(shown_by_session.get(sid, []))
+            shown_to_agent = {qid for ids in shown_by_session.values() for qid in ids}
             questions = [q for q in reversed(events) if isinstance(q, dict) and q.get('kind') == 'QUESTION'
                          and not q.get('answered') and isinstance(q.get('agent'), str) and q['agent'] not in ('', agent)
-                         and isinstance(q.get('id'), str) and q['id'] and q['id'] not in shown
+                         and isinstance(q.get('id'), str) and q['id']
                          and isinstance(q.get('text'), str) and q.get('to') in (None, '', agent)]
-            orchestrator = run
-            if agent != run and any(not q.get('to') for q in questions):
-                remaining = QUESTION_S - (time.monotonic() - now)
-                if remaining <= 0:
-                    raise TimeoutError('question check over budget')
-                orchestrator = _orchestrator(cfg, run, remaining)
             blocks, size = [], 0
             for question in questions:
-                if question['id'] in shown or not (question.get('to') or agent == orchestrator):
+                qid = question['id']
+                if qid in (shown if question.get('to') else shown_to_agent):
                     continue
                 block = render(question)
                 size += len(block) + (2 if blocks else 0)
                 if size > QUESTION_CONTEXT_MAX:
                     break
                 blocks.append(block)
-                shown.add(question['id'])
+                shown.add(qid)
+                shown_to_agent.add(qid)
                 if len(blocks) == QUESTION_MAX:
                     break
             if blocks:
-                record.setdefault('shown', {})[sid] = sorted(shown)
+                shown_by_session[sid] = sorted(shown)
+                record['shown'] = shown_by_session
             return '\n\n'.join(blocks), True
         except Exception as error:
             return error, True
