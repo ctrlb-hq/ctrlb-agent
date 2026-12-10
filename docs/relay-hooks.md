@@ -47,7 +47,7 @@ A hook "is in a relay run" as the session-end handoff decides it: `CTRLB_RUN` is
 | Started agent finds its parent (`session-start`) | SessionStart | 10 s | synchronous; the note inside 1.5 s | `POST .../posts` (one note, only when it joins its parent's run) | open: an error leaves the session as if no agent started it |
 | autoSlots claim (`pre-tool`) | PreToolUse, `Edit\|Write\|MultiEdit\|NotebookEdit` | 5 s | synchronous, the claim inside 1.5 s (alarm at 2 s) | `POST .../claims` `{resource: "slot:<path>", paths: [<path>]}` | open: deny only on a definite answer that another agent holds it |
 | autoSlots release (`post-tool`, `post-tool-failure`) | PostToolUse and PostToolUseFailure, edit tools | 5 s | synchronous, inside 1 s | `DELETE .../claims` `{resource: "slot:<path>"}` | the slot lapses (a slot's lease is two minutes) |
-| Open questions (`questions`) | PostToolUse, all tools, and Stop | 5 s | synchronous, inside 2 s | `GET .../peers?kind=question&open=true`, `GET .../tasks` for unaddressed questions | open: no context or continuation on error |
+| Open questions (`questions`) | PostToolUse, all tools, and Stop | 5 s | synchronous, 3 s shared by both reads (alarm at 3.5 s) | `GET .../peers?kind=question&open=true`, `GET .../tasks` for unaddressed questions | open: no context or continuation on error |
 | Model CLI time limit (`pre-bash`) | PreToolUse, `Bash` | 5 s | synchronous, local (alarm at 2 s) | none | open: a command it cannot read, or an error, lets the command run |
 | Session-end handoff (`session-end`) | SessionEnd | 10 s (the 1.5 s budget applies) | synchronous, 0.8 s | `POST .../handoffs` `{all: true, to: ""}` | nothing written |
 
@@ -94,7 +94,7 @@ Fail-open: a claim that errors or does not answer inside 1.5 s lets the edit go 
 
 ### Open questions
 
-In a Relay run, PostToolUse checks for open questions at most once every 20 seconds per agent after a successful read. The hook shows each question addressed to the agent, with its id, asker, the text from `peers`, and how to answer it. Unaddressed questions go to the author of the earliest visible task registration, or to the agent named by the run id when there are no such registrations. The hook skips questions the agent asked itself and shows each id once per session. Before the main session goes idle, Stop checks immediately and keeps the agent going once if it finds unseen questions. Set `CTRLB_OPEN_QUESTIONS=off` to disable both checks.
+In a Relay run, PostToolUse checks for open questions at most once every 20 seconds per agent, even after a failed read. The hook shows each question addressed to the agent, with its id, asker, the text from `peers`, and how to answer it. Unaddressed questions go to the author of the earliest visible task registration, or to the agent named by the run id when there are no such registrations. The hook skips questions the agent asked itself and shows each id once per session. Before the main session goes idle, Stop checks immediately and keeps the agent going once if it finds unseen questions. Set `CTRLB_OPEN_QUESTIONS=off` to disable both checks.
 
 ### An agent started from a shell joins its parent's run
 

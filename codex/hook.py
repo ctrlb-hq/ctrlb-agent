@@ -180,7 +180,7 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
     if mode in ('pre-tool', 'pre-bash', 'questions'):
         signal.signal(signal.SIGALRM, _alarm)
-        signal.setitimer(signal.ITIMER_REAL, CHECK_S)
+        signal.setitimer(signal.ITIMER_REAL, relay_hooks.QUESTION_ALARM_S if mode == 'questions' else CHECK_S)
     try:
         inp = json.load(sys.stdin)
     except Exception:

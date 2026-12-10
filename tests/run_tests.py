@@ -3295,6 +3295,31 @@ def test_round6_hooks(seeker):
           and 'Codex' in calls[0]['body'].get('text', ''), json.dumps(calls)[:300])
 
 
+def test_open_questions_backoff():
+    import relay_hooks
+
+    home = os.path.join(WORK, 'home-questions-backoff')
+    shutil.rmtree(home, ignore_errors=True)
+    run, agent = 'question-run', 'worker'
+    shown = {SID: ['shown-id']}
+    error = TimeoutError('question read timed out')
+    with mock.patch.object(common, 'HOME', home), \
+            mock.patch.object(common, 'get_run_part', side_effect=[error, {'events': []}]) as read:
+        state = common.RunState(run, agent, 'questions')
+        state.write({'shown': shown})
+        try:
+            relay_hooks.open_questions({}, run, agent, SID, stopping=False)
+        except TimeoutError as failure:
+            check('questions: failed poll propagates the error and keeps shown ids',
+                  failure is error and state.read().get('shown') == shown)
+        else:
+            check('questions: failed poll propagates the error and keeps shown ids', False)
+        check('questions: a tool call backs off after a failed read',
+              relay_hooks.open_questions({}, run, agent, SID, stopping=False) == [] and read.call_count == 1)
+        check('questions: Stop polls during the back-off interval',
+              relay_hooks.open_questions({}, run, agent, SID, stopping=True) == [] and read.call_count == 2)
+
+
 def test_open_questions(seeker):
     run, worker, lead = 'question-run', 'worker', 'lead'
     home = os.path.join(WORK, 'home-questions')
@@ -8745,6 +8770,7 @@ def main():
     run_test(test_takeover_wording)
     run_test(test_done_evidence, seeker)
     run_test(test_round6_hooks, seeker)
+    run_test(test_open_questions_backoff)
     run_test(test_open_questions, seeker)
     run_test(test_handoff_redaction, seeker)
     run_test(test_round8_hooks, seeker)

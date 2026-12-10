@@ -234,7 +234,8 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ''
     if mode in ('pre-tool', 'pre-agent', 'pre-bash', 'questions'):
         signal.signal(signal.SIGALRM, _alarm)
-        signal.setitimer(signal.ITIMER_REAL, AGENT_ALARM_S if mode == 'pre-agent' else CHECK_S)
+        budget = {'pre-agent': AGENT_ALARM_S, 'questions': relay_hooks.QUESTION_ALARM_S}.get(mode, CHECK_S)
+        signal.setitimer(signal.ITIMER_REAL, budget)
     try:
         inp = json.load(sys.stdin)
     except Exception:
